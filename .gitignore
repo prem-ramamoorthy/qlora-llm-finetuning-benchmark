@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Secrets
+.env
+
+# Data and model artifacts (large; regenerate or pull from HF Hub)
+data/raw/*
+data/interim/*
+data/processed/*
+!data/**/.gitkeep
+outputs/*
+!outputs/.gitkeep
+wandb/
+
+# Per-run eval dumps (keep the summary in reports/results.md)
+reports/runs/*
+!reports/runs/.gitkeep
