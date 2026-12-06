@@ -10,7 +10,7 @@ __pycache__/
 .env
 
 # Data and model artifacts (large; regenerate or pull from HF Hub)
-data/raw/*
+# data/raw is committed (LEDGAR, ~113 MB, all files < 50 MB)
 data/interim/*
 data/processed/*
 !data/**/.gitkeep
