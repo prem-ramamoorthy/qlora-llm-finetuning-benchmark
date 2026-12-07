@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
 REPO = os.environ.get("REPO", "prem-ramamoorthy/qlora-llm-finetuning-benchmark")
@@ -62,10 +63,14 @@ def run(cmd: list[str], cwd: Path | None = None, env: dict | None = None,
     print(f"$ {shown}", flush=True)
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, bufsize=1)
+    tail = deque(maxlen=40)  # last lines, repeated on failure so the real error is visible
     for line in proc.stdout:
-        print(line.replace(secret, "***") if secret else line, end="", flush=True)
+        line = line.replace(secret, "***") if secret else line
+        tail.append(line)
+        print(line, end="", flush=True)
     if proc.wait() != 0:
-        raise RuntimeError(f"command failed ({proc.returncode}): {shown}")
+        raise RuntimeError(f"command failed ({proc.returncode}): {shown}\n"
+                           "----- last output lines -----\n" + "".join(tail))
 
 
 def kaggle_secret(name: str) -> str | None:
