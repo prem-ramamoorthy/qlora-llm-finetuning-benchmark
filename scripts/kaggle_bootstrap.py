@@ -111,6 +111,9 @@ def install() -> None:
     run([sys.executable, "-m", "pip", "install", "-q", "-r", "requirements-kaggle.txt"],
         cwd=WORKDIR)
     run([sys.executable, "-m", "pip", "install", "-q", "-e", ".", "--no-deps"], cwd=WORKDIR)
+    # Kaggle's image ships an old torchao. Recent peft/transformers refuse to import when
+    # an incompatible torchao is installed, even though we never use it. Remove it.
+    run([sys.executable, "-m", "pip", "uninstall", "-q", "-y", "torchao"])
 
 
 def show_gpus() -> int:
