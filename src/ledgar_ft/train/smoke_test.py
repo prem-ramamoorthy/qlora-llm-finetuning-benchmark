@@ -1,0 +1,156 @@
+"""Smoke test: LoRA on 100 examples for a few steps, end to end.
+
+Proves the pipeline runs: chat JSONL -> Qwen3 chat template -> answer-only labels ->
+16-bit base + LoRA -> a few optimizer steps -> greedy generation -> parse label -> save
+adapter. It does not measure quality.
+
+Kaggle (T4 x2, the real model split over both GPUs):
+    python -m ledgar_ft.train.smoke_test --data /kaggle/input/<dataset>/train_chat.jsonl
+
+Locally on CPU, with a small model of the same family (same tokenizer and template):
+    python -m ledgar_ft.train.smoke_test --model Qwen/Qwen3-0.6B-Base --max-length 1024
+"""
+import argparse
+import math
+import statistics
+import time
+
+import torch
+from peft import LoraConfig, get_peft_model
+from transformers import (AutoModelForCausalLM, AutoTokenizer, DataCollatorForSeq2Seq,
+                          Trainer, TrainerCallback, TrainingArguments)
+
+from ledgar_ft.config import load_config, resolve
+from ledgar_ft.io import read_jsonl
+from ledgar_ft.labels import load_labels
+from ledgar_ft.prompts import parse_label
+from ledgar_ft.train.tokenization import IGNORE_INDEX, IM_END, check_template, encode
+
+
+class LossRecorder(TrainerCallback):
+    def __init__(self):
+        self.losses = []
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if logs and "loss" in logs:
+            self.losses.append(logs["loss"])
+
+
+def parse_args(cfg: dict) -> argparse.Namespace:
+    smoke = cfg["smoke"]
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--model", default=cfg["base_model"])
+    p.add_argument("--data", default=cfg["train_path"])
+    p.add_argument("--labels", default="data/processed/labels.json")
+    p.add_argument("--n", type=int, default=smoke["n_examples"])
+    p.add_argument("--steps", type=int, default=smoke["max_steps"])
+    p.add_argument("--max-length", type=int, default=cfg["max_seq_length"])
+    p.add_argument("--n-generate", type=int, default=smoke["n_generate"])
+    p.add_argument("--output", default=smoke["output_dir"])
+    return p.parse_args()
+
+
+def load_model(name: str, cfg: dict):
+    if torch.cuda.is_available():
+        n_gpu = torch.cuda.device_count()
+        max_memory = {i: cfg["max_memory"][i] for i in range(n_gpu) if i in cfg["max_memory"]}
+        model = AutoModelForCausalLM.from_pretrained(
+            name, dtype=torch.float16, device_map="auto",
+            max_memory=max_memory or None, attn_implementation="sdpa")
+        print(f"GPUs: {n_gpu} | device map: {sorted(set(model.hf_device_map.values()), key=str)}")
+    else:
+        model = AutoModelForCausalLM.from_pretrained(name, dtype=torch.float32)
+        print("No CUDA: running on CPU in fp32")
+    return model
+
+
+def main() -> None:
+    cfg = load_config("train")
+    args = parse_args(cfg)
+    t0 = time.time()
+    on_gpu = torch.cuda.is_available()
+
+    # 1. Data
+    labels = load_labels(args.labels)
+    records = read_jsonl(resolve(args.data))[: args.n]
+    print(f"[1/6] data: {len(records)} records from {args.data}")
+
+    # 2. Tokenize with the chat template, loss on the answer only
+    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    check_template(tokenizer, records[0]["messages"])
+    encoded = [encode(tokenizer, r["messages"], args.max_length) for r in records]
+    lengths = [len(e["input_ids"]) for e in encoded]
+    print(f"[2/6] tokens per example: median {statistics.median(lengths):.0f}, "
+          f"max {max(lengths)}, truncated {sum(e['truncated'] for e in encoded)}")
+
+    first = encoded[0]
+    supervised = [t for t, lab in zip(first["input_ids"], first["labels"]) if lab != IGNORE_INDEX]
+    target = tokenizer.decode(supervised)
+    expected = records[0]["label"] + IM_END
+    assert target == expected, f"loss mask wrong: {target!r} != {expected!r}"
+    print(f"      loss covers only: {target!r}")
+    dataset = [{k: e[k] for k in ("input_ids", "attention_mask", "labels")} for e in encoded]
+
+    # 3. Model + LoRA (adapter weights are kept in fp32 by PEFT on a 16-bit base)
+    model = load_model(args.model, cfg)
+    model.config.use_cache = False
+    # Works on transformers 4.x and 5.x (5.x warns it is renamed to activation_checkpointing_*)
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    model.enable_input_require_grads()
+    lora = cfg["lora"]
+    model = get_peft_model(model, LoraConfig(
+        r=lora["r"], lora_alpha=lora["alpha"], lora_dropout=lora["dropout"],
+        target_modules=lora["target_modules"], bias="none", task_type="CAUSAL_LM"))
+    print("[3/6] ", end="")
+    model.print_trainable_parameters()
+
+    # 4. A few training steps
+    recorder = LossRecorder()
+    output_dir = resolve(args.output)
+    trainer = Trainer(
+        model=model,
+        args=TrainingArguments(
+            output_dir=str(output_dir), max_steps=args.steps,
+            per_device_train_batch_size=1, gradient_accumulation_steps=1,
+            learning_rate=cfg["training"]["learning_rate"], warmup_steps=0,
+            logging_steps=1, save_strategy="no", report_to="none",
+            fp16=on_gpu, remove_unused_columns=False, dataloader_num_workers=0),
+        train_dataset=dataset,
+        data_collator=DataCollatorForSeq2Seq(tokenizer, padding=True,
+                                             label_pad_token_id=IGNORE_INDEX),
+        callbacks=[recorder],
+    )
+    trainer.train()
+    assert recorder.losses and all(math.isfinite(x) for x in recorder.losses), \
+        f"non-finite loss: {recorder.losses}"
+    print(f"[4/6] train: {len(recorder.losses)} steps, loss "
+          + " -> ".join(f"{x:.3f}" for x in recorder.losses))
+
+    # 5. Generate on a few examples and parse the label
+    model.eval()
+    stop_ids = [tokenizer.convert_tokens_to_ids(IM_END), tokenizer.eos_token_id]
+    print(f"[5/6] generate on {args.n_generate} examples:")
+    for rec in records[: args.n_generate]:
+        prompt = tokenizer.apply_chat_template(rec["messages"][:-1], tokenize=False,
+                                               add_generation_prompt=True,
+                                               enable_thinking=False)
+        inputs = tokenizer(prompt, return_tensors="pt", add_special_tokens=False)
+        inputs = inputs.to(model.get_input_embeddings().weight.device)
+        with torch.no_grad():
+            out = model.generate(**inputs, max_new_tokens=16, do_sample=False,
+                                 eos_token_id=stop_ids, pad_token_id=tokenizer.pad_token_id,
+                                 use_cache=True)
+        reply = tokenizer.decode(out[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+        pred = parse_label(reply, labels)
+        print(f"      gold={rec['label']!r} reply={reply.strip()!r} parsed={pred!r}")
+
+    # 6. Save the adapter
+    model.save_pretrained(output_dir / "adapter")
+    saved = sorted(p.name for p in (output_dir / "adapter").iterdir())
+    assert "adapter_config.json" in saved, saved
+    print(f"[6/6] adapter saved to {output_dir / 'adapter'}: {saved}")
+    print(f"\nSMOKE TEST PASSED in {time.time() - t0:.0f}s")
+
+
+if __name__ == "__main__":
+    main()

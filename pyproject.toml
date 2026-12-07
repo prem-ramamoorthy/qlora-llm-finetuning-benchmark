@@ -1,0 +1,27 @@
+[project]
+name = "ledgar-ft"
+version = "0.1.0"
+description = "16-bit LoRA fine-tune of Qwen3-8B-Base for LEDGAR contract-clause classification"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "datasketch>=1.6",   # MinHash near-duplicate detection
+    "numpy>=1.26",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# Training / smoke test. On Kaggle install requirements-kaggle.txt instead (torch is preinstalled).
+train = [
+    "torch>=2.4",
+    "transformers>=4.56",  # Qwen3 + the `dtype=` argument
+    "peft>=0.13",
+    "accelerate>=1.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ledgar_ft"]

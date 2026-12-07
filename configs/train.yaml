@@ -1,0 +1,27 @@
+base_model: Qwen/Qwen3-8B-Base
+train_path: data/processed/train_chat.jsonl
+val_path: data/processed/val_chat.jsonl
+max_seq_length: 1024          # covers ~99% of train examples (median ~510 tokens); longer clauses are cut, never the label list or answer
+
+# T4 x2: one process, layers split across both GPUs, fp16 weights (no quantization)
+max_memory: {0: 13GiB, 1: 13GiB}
+
+lora:
+  r: 64
+  alpha: 128
+  dropout: 0.05
+  target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+
+training:
+  learning_rate: 1.0e-4
+  per_device_batch_size: 1
+  gradient_accumulation_steps: 16
+  warmup_ratio: 0.03
+  lr_scheduler: cosine
+  epochs: 2
+
+smoke:
+  n_examples: 100
+  max_steps: 5
+  n_generate: 3
+  output_dir: outputs/smoke

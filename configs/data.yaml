@@ -1,0 +1,22 @@
+seed: 42
+
+raw_dir: data/raw
+interim_dir: data/interim
+processed_dir: data/processed
+labels_file: labels.json
+splits:                       # official LEDGAR splits as downloaded
+  train: ledgar_train.jsonl
+  validation: ledgar_validation.jsonl
+  test: ledgar_test.jsonl
+
+near_dup:
+  num_perm: 128               # MinHash permutations
+  shingle_size: 5             # word 5-grams of the normalized text
+  threshold: 0.9              # estimated Jaccard at/above which two clauses are near-duplicates
+
+sample:                       # drawn from the cleaned splits, stratified by label
+  train: {n: 10000, min_per_label: 20}
+  val:   {n: 1000,  min_per_label: 3}
+  test:  {n: 1500,  min_per_label: 5}
+
+label_review_per_label: 5     # rows per label in data/interim/label_review.csv

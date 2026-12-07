@@ -29,8 +29,10 @@ configs/            data.yaml, train.yaml, sweep.yaml, eval.yaml
 data/{raw,interim,processed}/    (git-ignored; processed files go to Kaggle as a Dataset)
 src/ledgar_ft/
   prompts.py        the single prompt definition used by training AND inference
-  data/             download.py → clean.py → split.py → format.py
-  train/lora.py     PEFT + TRL, 16-bit base split over 2 GPUs, logs to W&B
+  data/             clean.py → split.py → format.py (raw LEDGAR files are in data/raw/)
+  train/tokenization.py  Qwen3 chat template + answer-only loss mask
+  train/smoke_test.py    LoRA on 100 examples, a few steps, end to end
+  train/lora.py     full training run (16-bit base split over 2 GPUs, logs to W&B)
   export/merge.py   adapter → merged fp16 weights
   eval/             ollama_client.py, metrics.py, evaluate.py, report.py
 scripts/export_gguf.sh   merged → GGUF → quantize → Modelfile
@@ -51,16 +53,35 @@ tests/
   `WANDB_API_KEY`.
 
 ### 1. Data (local)
-1. **download**: `coastalcph/lex_glue`, subset `ledgar` (100 clause types).
-2. **clean**: drop exact duplicates (flag copies that disagree on the label) and
-   near-duplicates (MinHash, Jaccard ≥ 0.9); write a label spot-check sheet and read it.
-3. **split**: 10,000 train (stratified) / 1,000 val / 1,500 test from the official splits;
-   remove val/test clauses that near-match a train clause. Freeze the test set.
-4. **format**: plain-text prompt/completion records built with `prompts.py` (see
-   "Base-model specifics" below), each completion ending in the EOS token. Check the token-length
-   distribution and set `max_seq_length` to cover ~99% of examples (shorter = more room).
+```bash
+uv sync
+uv run python -m ledgar_ft.data.clean    # → data/interim/ + dedup_stats.json
+uv run python -m ledgar_ft.data.split    # → data/processed/{train,val,test}.jsonl
+uv run python -m ledgar_ft.data.format   # → data/processed/{train,val,test}_chat.jsonl
+```
+1. **clean**: exact duplicates (hash of normalized text; copies that disagree on the
+   label are all dropped), near-duplicates (MinHash LSH, word 5-grams, Jaccard ≥ 0.9,
+   one kept per group), and val/test clauses that match the raw train split. Counts per
+   step go to `data/interim/dedup_stats.json`; label disagreements to
+   `label_conflicts.jsonl`; a 5-per-label spot-check sheet to `label_review.csv`.
+2. **split**: 10,000 train / 1,000 val / 1,500 test, stratified by label with a per-label
+   floor so rare types are present. Freeze the test set.
+3. **format**: chat JSONL (system = instruction + all 100 labels, user = clause,
+   assistant = label only), built with `prompts.py`. Examples are ~510 tokens median,
+   ~1,010 at p99, so `max_seq_length` is 1024 (only the clause is ever cut).
 
-Upload `data/processed/` as a private Kaggle Dataset (new version each time it changes).
+`data/raw/` is committed, so Kaggle rebuilds `data/processed/` itself (same seed, same output).
+
+### 1b. Smoke test (Kaggle first, before any real run)
+One notebook cell pulls the latest code from GitHub, installs, rebuilds the data from
+`data/raw/` and runs the smoke test (see `notebooks/README.md`):
+```python
+!wget -q -O bootstrap.py https://raw.githubusercontent.com/prem-ramamoorthy/qlora-llm-finetuning-benchmark/main/scripts/kaggle_bootstrap.py
+%run bootstrap.py
+```
+LoRA on 100 examples for 5 steps with the real model on both GPUs: checks the template,
+the loss mask, finite loss, generation and adapter saving. Locally (CPU) the same script
+runs with a small model of the same family: `--model Qwen/Qwen3-0.6B-Base`.
 
 ### 2. Baselines (local, Ollama)
 A base model doesn't follow instructions, so zero-shot on Qwen3-8B-Base would mostly
@@ -85,7 +106,7 @@ Notebook cells only drive the repo: `git clone` → `pip install -r requirements
 | LoRA | rank 64, alpha 128, dropout 0.05, all linear layers; adapter weights in fp32 |
 | Precision | `fp16=True` (T4 has no bf16) |
 | Memory | gradient checkpointing, batch 1–2, gradient accumulation 8–16 |
-| Loss | completion tokens only (answer + EOS); plain-text prompt format |
+| Loss | answer tokens + `<|im_end|>` only; Qwen3 ChatML template, `enable_thinking=False` |
 | Selection | best run by **val** macro-F1, never test |
 
 Push the adapter to the HF Hub at every checkpoint (Kaggle storage does not survive the
@@ -95,8 +116,8 @@ session).
 On Kaggle: merge the adapter into the fp16 base (exact, since training used the same fp16
 weights), convert to GGUF with llama.cpp, quantize to Q4_K_M (~5 GB). Locally: download
 the GGUF, generate the Modelfile, `ollama create ledgar-qwen3:8b`. The Modelfile's
-`TEMPLATE` must reproduce the training prompt format exactly (not the stock qwen3
-chat template), with `PARAMETER stop` set to the EOS token.
+`TEMPLATE` must render the same ChatML text as training, including the empty
+`<think>\n\n</think>\n\n` after the assistant header, with `PARAMETER stop "<|im_end|>"`.
 
 ### 5. Evaluate (local, Ollama)
 Same 1,500 clauses, same client settings, base vs fine-tuned. Optional GPT-4o run as the
@@ -127,26 +148,21 @@ and the clause types with the biggest gaps. Adapter + GGUF on the HF Hub with a 
 - **Disk.** The merged fp16 model (~16 GB) plus the f16 GGUF (~16 GB) won't fit the
   `/kaggle/working` output limit. Write intermediates to a temporary folder and save only
   the adapter and the Q4_K_M GGUF.
-- **Pin versions** in `requirements-kaggle.txt` (`transformers>=4.51` for Qwen3); install
+- **Pin versions** in `requirements-kaggle.txt` (`transformers>=4.56` for Qwen3 and `dtype=`); install
   only what the Kaggle image lacks.
 
 ## Base-model specifics (Qwen3-8B-Base)
 
 - **No thinking mode, no chat habits.** The base model only continues text; LoRA teaches
   it the task and the answer format.
-- **Use a plain-text prompt, not ChatML.** The chat tokens (`<|im_start|>`, `<|im_end|>`)
-  were tuned in the instruct release, not in the base. Teaching them would mean training
-  the embedding and output layers (~1.2B params), which won't fit on T4s in 16-bit. A
-  simple format works:
-  ```
-  Classify the contract clause.
-  Clause: <text>
-  Label: {"label": "<clause type>"}<|endoftext|>
-  ```
-- **Teach it to stop.** Append the EOS token (`<|endoftext|>`) to every completion and
-  make sure it is *in* the loss. The tokenizer uses the same token for padding, and many
-  collators mask padding with -100, which silently masks EOS too: the model then never
-  learns to stop. Set a separate pad token or check the labels of one batch by hand.
+- **ChatML on a base model.** We use Qwen3's chat template (it ships with the Base
+  tokenizer). The `<|im_start|>`/`<|im_end|>` embeddings got their real tuning in the
+  instruct release; LoRA on all linear layers usually learns to use them anyway. Check
+  after the first real run that generations end with `<|im_end|>`; if they don't,
+  train those two embedding rows too (PEFT `trainable_token_indices`).
+- **Teach it to stop.** `<|im_end|>` is in the loss for every example. Labels are built
+  in `tokenization.py`, not by masking pad tokens: Qwen3 pads with `<|endoftext|>`, and
+  id-based masking could hide stop tokens.
 - **Expect a slower start.** The base model needs a few hundred steps to lock onto the
   format; judge runs on val macro-F1 after that, not on early loss.
 

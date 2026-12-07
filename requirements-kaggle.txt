@@ -1,0 +1,7 @@
+# Kaggle image already ships torch and numpy; the bootstrap installs these, then
+# `pip install -e . --no-deps`.
+transformers>=4.56   # Qwen3 + the `dtype=` argument
+peft>=0.13
+accelerate>=1.0
+datasketch>=1.6      # MinHash dedup in the data stage
+pyyaml>=6.0
