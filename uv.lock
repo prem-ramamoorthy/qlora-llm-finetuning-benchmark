@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.10"
 resolution-markers = [
     "python_full_version >= '3.12'",
@@ -619,7 +619,7 @@ requires-dist = [
     { name = "peft", marker = "extra == 'train'", specifier = ">=0.13" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "torch", marker = "extra == 'train'", specifier = ">=2.4" },
-    { name = "transformers", marker = "extra == 'train'", specifier = ">=4.51" },
+    { name = "transformers", marker = "extra == 'train'", specifier = ">=4.56" },
 ]
 provides-extras = ["train"]
 
