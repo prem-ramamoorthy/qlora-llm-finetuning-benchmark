@@ -22,6 +22,6 @@ training:
 
 smoke:
   n_examples: 100
-  max_steps: 5
+  max_steps: 20                # fp16 loss scaling skips the first few steps (scale warm-up)
   n_generate: 3
   output_dir: outputs/smoke

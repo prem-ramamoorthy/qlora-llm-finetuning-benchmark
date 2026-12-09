@@ -1,8 +1,12 @@
 """Smoke test: LoRA on 100 examples for a few steps, end to end.
 
 Proves the pipeline runs: chat JSONL -> Qwen3 chat template -> answer-only labels ->
-16-bit base + LoRA -> a few optimizer steps -> greedy generation -> parse label -> save
-adapter. It does not measure quality.
+16-bit base + LoRA -> optimizer steps that really update the adapter -> greedy
+generation -> parse label -> save adapter. It does not measure quality.
+
+Fails if the loss is not finite, if no step produced a finite gradient norm (with fp16,
+the loss scaler skips a step whose gradients overflow, so a run can "finish" without
+learning anything), or if the LoRA weights did not change.
 
 Kaggle (T4 x2, the real model split over both GPUs):
     python -m ledgar_ft.train.smoke_test --data /kaggle/input/<dataset>/train_chat.jsonl
@@ -27,13 +31,20 @@ from ledgar_ft.prompts import parse_label
 from ledgar_ft.train.tokenization import IGNORE_INDEX, IM_END, check_template, encode
 
 
-class LossRecorder(TrainerCallback):
+class LogRecorder(TrainerCallback):
     def __init__(self):
-        self.losses = []
+        self.losses, self.grad_norms = [], []
 
     def on_log(self, args, state, control, logs=None, **kwargs):
         if logs and "loss" in logs:
-            self.losses.append(logs["loss"])
+            self.losses.append(float(logs["loss"]))
+            self.grad_norms.append(float(logs.get("grad_norm", "nan")))
+
+
+def lora_b_norm(model) -> float:
+    """LoRA initialises B to zero, so this stays 0.0 until an optimizer step is applied."""
+    return sum(p.detach().float().abs().sum().item()
+               for n, p in model.named_parameters() if "lora_B" in n)
 
 
 def parse_args(cfg: dict) -> argparse.Namespace:
@@ -105,7 +116,8 @@ def main() -> None:
     model.print_trainable_parameters()
 
     # 4. A few training steps
-    recorder = LossRecorder()
+    recorder = LogRecorder()
+    assert lora_b_norm(model) == 0.0
     output_dir = resolve(args.output)
     trainer = Trainer(
         model=model,
@@ -121,10 +133,24 @@ def main() -> None:
         callbacks=[recorder],
     )
     trainer.train()
-    assert recorder.losses and all(math.isfinite(x) for x in recorder.losses), \
-        f"non-finite loss: {recorder.losses}"
-    print(f"[4/6] train: {len(recorder.losses)} steps, loss "
-          + " -> ".join(f"{x:.3f}" for x in recorder.losses))
+    losses, norms = recorder.losses, recorder.grad_norms
+    applied = sum(math.isfinite(g) for g in norms)
+    scaler = getattr(trainer.accelerator, "scaler", None)
+    print(f"[4/6] train: {len(losses)} steps, {applied} applied "
+          f"({len(norms) - applied} skipped: gradient overflow)"
+          + (f", final fp16 loss scale {scaler.get_scale():.0f}" if scaler else ""))
+    print("      loss      " + " ".join(f"{x:.2f}" for x in losses))
+    print("      grad_norm " + " ".join(f"{g:.2f}" for g in norms))
+    assert losses and all(math.isfinite(x) for x in losses), f"non-finite loss: {losses}"
+    assert applied > 0, (
+        "every step was skipped (gradient norm nan/inf): the adapter never updated. "
+        "If the fp16 loss scale above fell to ~1, it is a real overflow, not scaler warm-up.")
+    b_norm = lora_b_norm(model)
+    assert b_norm > 0, "LoRA B weights are still zero: no update reached the adapter"
+    print(f"      LoRA B |w| sum: 0 -> {b_norm:.4f} (adapter was updated)")
+    if on_gpu:
+        peaks = [torch.cuda.max_memory_allocated(i) / 2**30 for i in range(torch.cuda.device_count())]
+        print("      peak GPU memory: " + ", ".join(f"GPU{i} {g:.1f} GiB" for i, g in enumerate(peaks)))
 
     # 5. Generate on a few examples and parse the label
     model.eval()
