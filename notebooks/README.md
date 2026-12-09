@@ -11,5 +11,6 @@ One cell does everything (pull latest code → install → data prep → smoke t
 ```
 
 Pick stages for a run with `%env STAGES=data` (or `smoke`, or `data,smoke`) before
-`%run`; `%env FORCE_DATA=1` rebuilds the processed data. Loop: edit locally →
+`%run`. The data stage reruns by itself when the data code changed since the last build
+or the data hasn't passed validation; `%env FORCE_DATA=1` rebuilds it anyway. Loop: edit locally →
 `git push` → re-run the cell.

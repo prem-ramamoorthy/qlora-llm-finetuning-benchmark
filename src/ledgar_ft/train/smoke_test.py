@@ -4,6 +4,10 @@ Proves the pipeline runs: chat JSONL -> Qwen3 chat template -> answer-only label
 16-bit base + LoRA -> optimizer steps that really update the adapter -> greedy
 generation -> parse label -> save adapter. It does not measure quality.
 
+Runs only on data that passed validation: data_report.json next to the chat file must
+say "ok" and be newer than the chat file and labels.json (python -m ledgar_ft.data.pipeline
+writes it). --skip-data-check is for a hand-made file that has no report.
+
 Fails if the loss is not finite, if no step produced a finite gradient norm (with fp16,
 the loss scaler skips a step whose gradients overflow, so a run can "finish" without
 learning anything), or if the LoRA weights did not change.
@@ -15,8 +19,10 @@ Locally on CPU, with a small model of the same family (same tokenizer and templa
     python -m ledgar_ft.train.smoke_test --model Qwen/Qwen3-0.6B-Base --max-length 1024
 """
 import argparse
+import json
 import math
 import statistics
+import sys
 import time
 
 import torch
@@ -25,6 +31,7 @@ from transformers import (AutoModelForCausalLM, AutoTokenizer, DataCollatorForSe
                           Trainer, TrainerCallback, TrainingArguments)
 
 from ledgar_ft.config import load_config, resolve
+from ledgar_ft.data.validate import REPORT_NAME, report_problem
 from ledgar_ft.io import read_jsonl
 from ledgar_ft.labels import load_labels
 from ledgar_ft.prompts import parse_label
@@ -52,12 +59,15 @@ def parse_args(cfg: dict) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--model", default=cfg["base_model"])
     p.add_argument("--data", default=cfg["train_path"])
-    p.add_argument("--labels", default="data/processed/labels.json")
+    p.add_argument("--labels", default=None,
+                   help="default: labels.json in the same folder as --data")
     p.add_argument("--n", type=int, default=smoke["n_examples"])
     p.add_argument("--steps", type=int, default=smoke["max_steps"])
     p.add_argument("--max-length", type=int, default=cfg["max_seq_length"])
     p.add_argument("--n-generate", type=int, default=smoke["n_generate"])
     p.add_argument("--output", default=smoke["output_dir"])
+    p.add_argument("--skip-data-check", action="store_true",
+                   help=f"run without a passing {REPORT_NAME} next to --data")
     return p.parse_args()
 
 
@@ -81,10 +91,21 @@ def main() -> None:
     t0 = time.time()
     on_gpu = torch.cuda.is_available()
 
-    # 1. Data
-    labels = load_labels(args.labels)
-    records = read_jsonl(resolve(args.data))[: args.n]
-    print(f"[1/6] data: {len(records)} records from {args.data}")
+    # 1. Data, only if it passed validation
+    data_path = resolve(args.data)
+    labels_path = resolve(args.labels) if args.labels else data_path.parent / "labels.json"
+    if args.skip_data_check:
+        checked = "data check skipped"
+    else:
+        problem = report_problem(data_path.parent, [data_path, labels_path])
+        if problem:
+            sys.exit(f"SMOKE TEST STOPPED: {problem}")
+        report = json.loads((data_path.parent / REPORT_NAME).read_text())
+        n_warn = sum(w["count"] for w in report["warnings"].values())
+        checked = f"{REPORT_NAME}: ok, {n_warn} warnings"
+    labels = load_labels(labels_path)
+    records = read_jsonl(data_path)[: args.n]
+    print(f"[1/6] data: {len(records)} records from {args.data} ({checked})")
 
     # 2. Tokenize with the chat template, loss on the answer only
     tokenizer = AutoTokenizer.from_pretrained(args.model)

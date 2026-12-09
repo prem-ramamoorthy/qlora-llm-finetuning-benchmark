@@ -11,9 +11,12 @@ re-run the cell. Settings are the constants below; for one run you can override 
 with environment variables (e.g. %env STAGES=data).
 
 Stages, in order:
-  data   clean -> split -> format -> validate (skipped if data/processed/*_chat.jsonl
-         already exist, unless FORCE_DATA=1); stops the run if validation finds an error
-  smoke  LoRA smoke test on 100 examples with the real model (needs a GPU)
+  data   clean -> split -> format -> validate; stops the run if validation finds an error.
+         Skipped when data/processed passed validation and was built from the current
+         data code (data/raw, src/ledgar_ft/data, prompts.py, tokenization.py,
+         configs/data.yaml); FORCE_DATA=1 rebuilds anyway.
+  smoke  LoRA smoke test on 100 examples with the real model (needs a GPU); refuses to
+         run on data without a passing data_report.json
 
 Optional Kaggle Secrets (Add-ons -> Secrets):
   GITHUB_TOKEN  only if the repo is private
@@ -21,6 +24,7 @@ Optional Kaggle Secrets (Add-ons -> Secrets):
   WANDB_API_KEY for later training runs
 """
 import base64
+import json
 import os
 import shutil
 import subprocess
@@ -47,6 +51,11 @@ STAGE_COMMANDS = {
     ],
     # "train": [[sys.executable, "-m", "ledgar_ft.train.lora"]],  # once lora.py exists
 }
+# Everything the processed data depends on: a new commit touching any of these rebuilds it.
+DATA_SOURCES = ["data/raw", "src/ledgar_ft/data", "src/ledgar_ft/prompts.py",
+                "src/ledgar_ft/train/tokenization.py", "configs/data.yaml"]
+PROCESSED = WORKDIR / "data" / "processed"
+BUILT_FROM = PROCESSED / ".built_from"   # commit of DATA_SOURCES the data was built from
 
 
 def log(msg: str) -> None:
@@ -127,9 +136,29 @@ def show_gpus() -> int:
     return n
 
 
-def data_ready() -> bool:
-    processed = WORKDIR / "data" / "processed"
-    return all((processed / f"{s}_chat.jsonl").exists() for s in ("train", "val", "test"))
+def data_commit() -> str:
+    """Last commit that changed any of DATA_SOURCES."""
+    out = subprocess.run(["git", "log", "-1", "--format=%h", "--", *DATA_SOURCES],
+                         cwd=WORKDIR, capture_output=True, text=True, check=True)
+    return out.stdout.strip()
+
+
+def data_stale() -> str | None:
+    """Why the data stage must run, or None if data/processed can be reused."""
+    chat = [PROCESSED / f"{s}_chat.jsonl" for s in ("train", "val", "test")]
+    report = PROCESSED / "data_report.json"
+    if not all(p.exists() for p in chat):
+        return "data/processed is not built"
+    if not report.exists():
+        return "no data_report.json (built before validation existed, or validation crashed)"
+    if json.loads(report.read_text()).get("status") != "ok":
+        return "the last validation failed"
+    if any(p.stat().st_mtime > report.stat().st_mtime for p in chat):
+        return "chat files changed after validation"
+    built = BUILT_FROM.read_text().strip() if BUILT_FROM.exists() else "unknown"
+    if built != data_commit():
+        return f"data code changed (built from {built}, now {data_commit()})"
+    return None
 
 
 def main() -> None:
@@ -148,15 +177,22 @@ def main() -> None:
     for stage in [s.strip() for s in STAGES if s.strip()]:
         if stage not in STAGE_COMMANDS:
             raise ValueError(f"unknown stage {stage!r}; choose from {list(STAGE_COMMANDS)}")
-        if stage == "data" and data_ready() and not FORCE_DATA:
-            log("stage data: data/processed already built, skipping (FORCE_DATA=1 to rebuild)")
-            continue
-        if stage != "data" and n_gpu == 0:
-            raise RuntimeError(f"stage {stage!r} needs a GPU: Settings -> Accelerator -> GPU T4 x2")
-        log(f"stage {stage}")
+        if stage == "data":
+            reason = "FORCE_DATA=1" if FORCE_DATA else data_stale()
+            if reason is None:
+                log(f"stage data: data/processed is validated and built from {data_commit()}, "
+                    "skipping (FORCE_DATA=1 to rebuild)")
+                continue
+            log(f"stage data: rebuilding, {reason}")
+        else:
+            if n_gpu == 0:
+                raise RuntimeError(f"stage {stage!r} needs a GPU: Settings -> Accelerator -> GPU T4 x2")
+            log(f"stage {stage}")
         t = time.time()
         for cmd in STAGE_COMMANDS[stage]:
             run(cmd, cwd=WORKDIR, env=env)
+        if stage == "data":
+            BUILT_FROM.write_text(data_commit() + "\n")
         print(f"stage {stage} done in {time.time() - t:.0f}s", flush=True)
 
     log(f"all done in {time.time() - start:.0f}s | repo at {WORKDIR}")

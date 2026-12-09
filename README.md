@@ -97,9 +97,13 @@ One notebook cell pulls the latest code from GitHub, installs, rebuilds the data
 !wget -q -O bootstrap.py https://raw.githubusercontent.com/prem-ramamoorthy/qlora-llm-finetuning-benchmark/main/scripts/kaggle_bootstrap.py
 %run bootstrap.py
 ```
-LoRA on 100 examples for 5 steps with the real model on both GPUs: checks the template,
-the loss mask, finite loss, generation and adapter saving. Locally (CPU) the same script
-runs with a small model of the same family: `--model Qwen/Qwen3-0.6B-Base`.
+LoRA on 100 examples for 20 steps with the real model on both GPUs: checks the template,
+the loss mask, finite loss, that optimizer steps were applied and the adapter changed,
+generation and adapter saving. It runs only on data that passed `validate`
+(`data/processed/data_report.json` says ok and is newer than the chat files). The
+bootstrap reruns the data stage when that report is missing or failed, or when a commit
+changed the data code. Locally (CPU) the same script runs with a small model of the same
+family: `--model Qwen/Qwen3-0.6B-Base`.
 
 ### 2. Baselines (local, Ollama)
 A base model doesn't follow instructions, so zero-shot on Qwen3-8B-Base would mostly

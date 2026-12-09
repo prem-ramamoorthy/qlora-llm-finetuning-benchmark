@@ -29,6 +29,7 @@ import re
 import sys
 import unicodedata
 from collections import Counter, defaultdict
+from pathlib import Path
 
 from datasketch import LeanMinHash, MinHash, MinHashLSH
 
@@ -41,6 +42,7 @@ SETS = ("train", "val", "test")
 CONTROL_TEXT = re.compile(r"<\|[a-z_]+\|>|</?think>|</?tool_call>|</?tool_response>")
 MOJIBAKE = re.compile(r"Ã.|â€")
 MAX_EXAMPLES = 5
+REPORT_NAME = "data_report.json"
 
 
 class Report:
@@ -303,13 +305,30 @@ def print_report(rep: Report) -> None:
     print(f"\nvalidate: {'FAILED' if rep.errors else 'OK'}")
 
 
+def report_problem(processed_dir, data_files=()) -> str | None:
+    """Why the data in processed_dir must not be trained on, or None if it passed
+    validation. data_files changed after the report was written make it stale."""
+    path = Path(processed_dir) / REPORT_NAME
+    if not path.exists():
+        return f"{path} not found: run `python -m ledgar_ft.data.pipeline` first"
+    report = json.loads(path.read_text())
+    if report.get("status") != "ok":
+        failed = ", ".join(sorted(report.get("errors", {}))) or "unknown"
+        return f"{path}: validation failed ({failed}); fix the data and rerun the pipeline"
+    stale = [Path(f).name for f in data_files if Path(f).stat().st_mtime > path.stat().st_mtime]
+    if stale:
+        return (f"{', '.join(stale)} changed after {REPORT_NAME} was written: "
+                "rerun `python -m ledgar_ft.data.pipeline`")
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--tokenizer", choices=["auto", "on", "off"], default="auto",
                     help="token-level checks: auto = run if transformers is installed")
     args = ap.parse_args(argv)
     rep = validate(args.tokenizer)
-    out = resolve(load_config("data")["processed_dir"]) / "data_report.json"
+    out = resolve(load_config("data")["processed_dir"]) / REPORT_NAME
     out.write_text(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
     print_report(rep)
     print(f"report: {out}")
