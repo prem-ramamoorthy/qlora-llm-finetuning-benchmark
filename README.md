@@ -29,7 +29,7 @@ configs/            data.yaml, train.yaml, sweep.yaml, eval.yaml
 data/{raw,interim,processed}/    (git-ignored; processed files go to Kaggle as a Dataset)
 src/ledgar_ft/
   prompts.py        the single prompt definition used by training AND inference
-  data/             clean.py → split.py → format.py (raw LEDGAR files are in data/raw/)
+  data/             clean.py → split.py → format.py → validate.py (pipeline.py runs all four)
   train/tokenization.py  Qwen3 chat template + answer-only loss mask
   train/smoke_test.py    LoRA on 100 examples, a few steps, end to end
   train/lora.py     full training run (16-bit base split over 2 GPUs, logs to W&B)
@@ -55,20 +55,38 @@ tests/
 ### 1. Data (local)
 ```bash
 uv sync
-uv run python -m ledgar_ft.data.clean    # → data/interim/ + dedup_stats.json
-uv run python -m ledgar_ft.data.split    # → data/processed/{train,val,test}.jsonl
-uv run python -m ledgar_ft.data.format   # → data/processed/{train,val,test}_chat.jsonl
+uv run python -m ledgar_ft.data.pipeline   # all four steps below; or `make data`
 ```
+or step by step:
+```bash
+uv run python -m ledgar_ft.data.clean      # → data/interim/ + dedup_stats.json
+uv run python -m ledgar_ft.data.split      # → data/processed/{train,val,test}.jsonl
+uv run python -m ledgar_ft.data.format     # → data/processed/{train,val,test}_chat.jsonl
+uv run python -m ledgar_ft.data.validate   # → data/processed/data_report.json, exit 1 on error
+```
+When new raw data arrives, drop it in `data/raw/` and rerun the pipeline: nothing is checked
+by hand. A malformed raw row stops `clean` with its file and line number; a problem in the
+processed data stops `validate`.
 1. **clean**: exact duplicates (hash of normalized text; copies that disagree on the
    label are all dropped), near-duplicates (MinHash LSH, word 5-grams, Jaccard ≥ 0.9,
-   one kept per group), and val/test clauses that match the raw train split. Counts per
-   step go to `data/interim/dedup_stats.json`; label disagreements to
+   one kept per group), val/test clauses that match the raw train split, and val clauses
+   that match a test clause (test is frozen, so the copy leaves val). The LSH index is built
+   0.1 below the threshold so pairs just above it aren't missed; every candidate is checked
+   against 0.9. Counts per step go to `data/interim/dedup_stats.json`; label disagreements to
    `label_conflicts.jsonl`; a 5-per-label spot-check sheet to `label_review.csv`.
 2. **split**: 10,000 train / 1,000 val / 1,500 test, stratified by label with a per-label
    floor so rare types are present. Freeze the test set.
 3. **format**: chat JSONL (system = instruction + all 100 labels, user = clause,
    assistant = label only), built with `prompts.py`. Examples are ~510 tokens median,
    ~1,010 at p99, so `max_seq_length` is 1024 (only the clause is ever cut).
+4. **validate**: re-checks everything the later stages rely on and fails the run on an
+   error: fields and labels, chat records equal to what `prompts.py` builds, Qwen control
+   text inside a clause, exact or near (Jaccard ≥ 0.9) duplicates within or across sets,
+   and, when `transformers` is installed, the chat template, label tokenization, and that
+   every row fits `max_seq_length` with its answer intact. Warnings (pipeline goes on):
+   similar clauses across sets at Jaccard 0.8–0.9, labels missing or under their floor,
+   odd characters, very short clauses, too many truncated rows. Everything, including
+   similar clauses whose labels disagree, goes to `data/processed/data_report.json`.
 
 `data/raw/` is committed, so Kaggle rebuilds `data/processed/` itself (same seed, same output).
 

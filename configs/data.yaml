@@ -20,3 +20,10 @@ sample:                       # drawn from the cleaned splits, stratified by lab
   test:  {n: 1500,  min_per_label: 5}
 
 label_review_per_label: 5     # rows per label in data/interim/label_review.csv
+
+validate:                     # python -m ledgar_ft.data.validate (runs after format)
+  review_threshold: 0.8       # near-duplicate pairs across sets between this and near_dup.threshold
+                              # are reported as warnings; at/above near_dup.threshold they fail the run
+  min_words: 5                # clauses shorter than this are reported
+  max_truncated_frac: 0.02    # warn if more than this share of rows is cut to max_seq_length
+  tokenizer: Qwen/Qwen3-8B-Base   # token checks run when transformers is installed (max_seq_length from train.yaml)

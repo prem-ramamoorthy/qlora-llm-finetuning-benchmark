@@ -11,8 +11,8 @@ re-run the cell. Settings are the constants below; for one run you can override 
 with environment variables (e.g. %env STAGES=data).
 
 Stages, in order:
-  data   clean -> split -> format (skipped if data/processed/*_chat.jsonl already exist,
-         unless FORCE_DATA=1)
+  data   clean -> split -> format -> validate (skipped if data/processed/*_chat.jsonl
+         already exist, unless FORCE_DATA=1); stops the run if validation finds an error
   smoke  LoRA smoke test on 100 examples with the real model (needs a GPU)
 
 Optional Kaggle Secrets (Add-ons -> Secrets):
@@ -38,9 +38,9 @@ FORCE_DATA = os.environ.get("FORCE_DATA", "0") == "1"
 
 STAGE_COMMANDS = {
     "data": [
-        [sys.executable, "-m", "ledgar_ft.data.clean"],
-        [sys.executable, "-m", "ledgar_ft.data.split"],
-        [sys.executable, "-m", "ledgar_ft.data.format"],
+        # clean -> split -> format -> validate; exit code 1 (run stops) on a data error.
+        # --tokenizer on: transformers is installed here, so the token checks must run.
+        [sys.executable, "-m", "ledgar_ft.data.pipeline", "--tokenizer", "on"],
     ],
     "smoke": [
         [sys.executable, "-m", "ledgar_ft.train.smoke_test"],
