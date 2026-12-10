@@ -149,6 +149,7 @@ labels and writes `reports/results.md`.
 | `vllm` | `Qwen/Qwen3-8B` fp16, T4 x2 | a free pass (invalid count) and a guided-`choice` pass |
 | `openai` | GPT-4o | structured outputs, strict schema with a `label` enum; tokens logged per request |
 | `encoder` | Legal-BERT, 5 epochs, best by val macro-F1 | a classifier: always a label |
+| `predict_base` | Qwen3-8B-Base, no adapter (the model we fine-tune) | same prompt and decoding as `predict_ft`; nearly every free answer is invalid, so its score is what the label trie gets out of it |
 | `predict_ft` | Qwen3-8B-Base + our adapter | free answer first; if invalid, a token trie that allows only a label |
 
 "Invalid without the constraint" is reported for every LLM run. Confidence is the model's
@@ -187,7 +188,37 @@ clauses at 50% and at the end (accuracy, valid-label rate, stop rate). Then
 | Selection | best run by **val** macro-F1, never test |
 
 Push the adapter to the HF Hub at every checkpoint (Kaggle storage does not survive the
-session).
+session). `hub_always_push` is on, so a save made while the previous upload is still
+running (e.g. the time-budget save a new session resumes from) is pushed too.
+
+### 3b. Scoring (Day 5, P1)
+`STAGES=evaluate` (`python -m ledgar_ft.eval.evaluate`) scores every run in
+`reports/runs/`: macro-F1, micro-F1 and accuracy, each with a bootstrap 95% interval (the
+set resampled 1,000 times, seed 42, `bootstrap` in `configs/eval.yaml`), and the invalid
+rate, latency, tokens and cost as before. Per run it also writes `per_class.csv`
+(support, precision, recall, F1 per label) and `confusion.csv` (gold x predicted, plus an
+`(invalid)` column); `reports/results.md` lists the 10 most confused pairs of each run.
+Micro-F1 equals accuracy unless a run has invalid answers (they lower recall only).
+Day 5 comparison on val: `STAGES=predict_base,predict_ft,openai,evaluate` with `EVAL_SET=val`
+and `ADAPTER=<first run's Hub repo>`.
+
+### 3c. Sweep (Day 5, P2)
+`STAGES=sweep` (`python -m ledgar_ft.train.sweep agent`) runs a W&B sweep over learning
+rate {1e-4, 2e-4, 3e-4}, LoRA rank {8, 16, 32} and epochs {1, 2, 3}, alpha = 2 x rank,
+16-bit as above. 8 of the 27 combinations (`configs/sweep.yaml`: a Latin square, so every
+value is tried 2-3 times and every learning-rate/rank pair once, minus one 3-epoch trial)
+keep it to ~21 h of training plus ~2 h of scoring: two Kaggle sessions. Each trial trains
+on 2,000 train clauses (no checkpoints), then is scored on the same 300 val clauses:
+`sweep/val_macro_f1` is what the sweep maximizes; micro-F1, accuracy, invalid rate, val
+loss and seconds per step are logged too, and written to `reports/sweep/<sweep id>/`.
+
+The stage starts a trial only if it fits before Kaggle's 12 h limit (estimated at
+40 s/step until a trial has finished, then measured), and stops otherwise. The first
+session creates the sweep and prints its id; set `SWEEP_ID` to it in the next sessions
+until all 8 are done. `python -m ledgar_ft.train.sweep status --sweep-id <id>` lists the
+trials by score. Then train the best combination on all 10,000 clauses with
+`STAGES=train` (set `lora.r`, `lora.alpha`, `training.learning_rate`, `training.epochs`
+in `configs/train.yaml`).
 
 ### 4. Export (Kaggle, then local)
 On Kaggle: merge the adapter into the fp16 base (exact, since training used the same fp16

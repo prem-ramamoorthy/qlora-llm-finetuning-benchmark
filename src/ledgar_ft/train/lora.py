@@ -18,8 +18,12 @@ run.eval_steps, and at 50% and at the end greedy answers on run.sample_examples 
 clauses (accuracy, valid-label rate, stop rate, a few examples).
 
 Refuses to start on data that hasn't passed validation or differs from data/frozen.json.
+
+The W&B sweep (train/sweep.py) calls train() with its own learning rate, rank, epochs and
+a train subset, without checkpoints or Hub pushes.
 """
 import argparse
+import copy
 import math
 import os
 import sys
@@ -52,14 +56,16 @@ class LoggingTrainer(Trainer):
 class TimeBudget(TrainerCallback):
     """Save (and push) and stop once the session has used its budget."""
 
-    def __init__(self, hours: float):
+    def __init__(self, hours: float, save: bool = True):
         self.deadline, self.hours, self.stopped = time.time() + hours * 3600, hours, False
+        self.save = save
 
     def on_step_end(self, args, state, control, **kwargs):
         if time.time() > self.deadline and not self.stopped:
-            print(f"\ntime budget of {self.hours} h reached at step {state.global_step}: "
-                  "saving, pushing and stopping", flush=True)
-            control.should_save = control.should_training_stop = True
+            print(f"\ntime budget of {self.hours:.2f} h reached at step {state.global_step}: "
+                  + ("saving, pushing and stopping" if self.save else "stopping"), flush=True)
+            control.should_save = self.save
+            control.should_training_stop = True
             self.stopped = True
 
 
@@ -87,6 +93,10 @@ class SampleOutputs(TrainerCallback):
             print(f"    gold={r['label']!r} answer={c.text.strip()[:60]!r} stopped={c.extra['stopped']}")
         if self.trainer is not None:
             self.trainer.log(metrics)
+
+    def on_train_begin(self, args, state, control, **kwargs):
+        # resumed past the halfway point: that sample was taken in an earlier session
+        self.done_half = state.global_step >= state.max_steps // 2
 
     def on_step_end(self, args, state, control, model=None, **kwargs):
         if not self.done_half and state.global_step >= state.max_steps // 2:
@@ -126,8 +136,8 @@ def find_checkpoint(output_dir, repo: str | None) -> str | None:
     return None
 
 
-def check_data(data_path, labels_path) -> None:
-    problem = report_problem(data_path.parent, [data_path, labels_path])
+def check_data(*paths) -> None:
+    problem = report_problem(paths[0].parent, paths)
     if problem:
         sys.exit(f"TRAINING STOPPED: {problem}")
     diffs = freeze.check()
@@ -135,27 +145,41 @@ def check_data(data_path, labels_path) -> None:
         sys.exit("TRAINING STOPPED: the data differs from data/frozen.json:\n  " + "\n  ".join(diffs))
 
 
-def main(argv: list[str] | None = None) -> int:
-    cfg = load_config("train")
+def with_overrides(cfg: dict, learning_rate: float | None = None, r: int | None = None,
+                   alpha: int | None = None, epochs: float | None = None) -> dict:
+    """A copy of configs/train.yaml with the sweep's (or the command line's) values."""
+    cfg = copy.deepcopy(cfg)
+    if learning_rate is not None:
+        cfg["training"]["learning_rate"] = learning_rate
+    if r is not None:
+        cfg["lora"]["r"] = r
+    if alpha is not None:
+        cfg["lora"]["alpha"] = alpha
+    if epochs is not None:
+        cfg["training"]["epochs"] = epochs
+    return cfg
+
+
+def train(cfg: dict, *, model_name: str, output: str, limit_train: int | None = None,
+          max_steps: int | None = None, push: bool = True, fresh: bool = False,
+          checkpoints: bool = True, samples: bool = True, periodic_eval: bool = True,
+          time_budget_hours: float | None = None) -> dict:
+    """Train one adapter. Returns the trainer and what callers need afterwards.
+
+    checkpoints=False (the sweep): no checkpoints, no Hub, no resume, and the time budget
+    stops the run without saving. periodic_eval=False: no val loss during training (the
+    sweep computes it once at the end, so every trial is measured the same way)."""
     tr, run = cfg["training"], cfg["run"]
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--model", default=cfg["base_model"])
-    ap.add_argument("--limit-train", type=int, help="first N train clauses (a local check)")
-    ap.add_argument("--max-steps", type=int, help="stop after N optimizer steps (a local check)")
-    ap.add_argument("--output", default=run["output_dir"])
-    ap.add_argument("--no-push", action="store_true", help="don't push checkpoints to the Hub")
-    ap.add_argument("--fresh", action="store_true", help="ignore existing checkpoints")
-    args = ap.parse_args(argv)
     on_gpu = torch.cuda.is_available()
 
     train_path, val_path = resolve(cfg["train_path"]), resolve(cfg["val_path"])
     labels_path = train_path.parent / "labels.json"
-    check_data(train_path, labels_path)
+    check_data(train_path, val_path, labels_path)
     labels = load_labels(labels_path)
-    train_records = read_jsonl(train_path)[: args.limit_train]
+    train_records = read_jsonl(train_path)[:limit_train]
     val_records = read_jsonl(val_path)
 
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
     check_template(tokenizer, train_records[0]["messages"])
     t = time.time()
     keys = ("input_ids", "attention_mask", "labels")
@@ -167,33 +191,39 @@ def main(argv: list[str] | None = None) -> int:
     print(f"tokenized {len(train_ds):,} train + {len(eval_ds)} val clauses in {time.time() - t:.0f}s")
 
     per_step = tr["per_device_batch_size"] * tr["gradient_accumulation_steps"]
-    total_steps = args.max_steps or math.ceil(len(train_ds) / per_step) * tr["epochs"]
-    repo = None if args.no_push else hub_repo(run["hub_repo"])
-    if not repo and not args.no_push:
+    total_steps = max_steps or math.ceil(len(train_ds) / per_step) * tr["epochs"]
+    repo = hub_repo(run["hub_repo"]) if push and checkpoints else None
+    if push and checkpoints and not repo:
         print("WARNING: no HF_TOKEN, so checkpoints stay on this machine only: a run cut off "
               "by the Kaggle session limit cannot resume in a new session")
-    output_dir = resolve(args.output)
+    output_dir = resolve(output)
     output_dir.mkdir(parents=True, exist_ok=True)
-    checkpoint = None if args.fresh else find_checkpoint(output_dir, repo)
+    checkpoint = None if fresh or not checkpoints else find_checkpoint(output_dir, repo)
     use_wandb = bool(os.environ.get("WANDB_API_KEY"))
     if use_wandb:
         os.environ.setdefault("WANDB_PROJECT", run["wandb_project"])
-    print(f"{total_steps} optimizer steps of {per_step} clauses | hub: {repo or 'off'} | "
-          f"W&B: {'on' if use_wandb else 'off'} | "
+    print(f"{total_steps} optimizer steps of {per_step} clauses | lr {tr['learning_rate']} | "
+          f"r {cfg['lora']['r']} alpha {cfg['lora']['alpha']} | epochs {tr['epochs']} | "
+          f"hub: {repo or 'off'} | W&B: {'on' if use_wandb else 'off'} | "
           + (f"resuming from {checkpoint}" if checkpoint else "fresh start"))
 
-    model = load_model(args.model, cfg)
+    model = load_model(model_name, cfg)
     model.config.use_cache = False
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.enable_input_require_grads()
     model = add_lora(model, tokenizer, cfg["lora"])
     model.print_trainable_parameters()
 
-    budget = TimeBudget(run["time_budget_hours"])
-    samples = SampleOutputs(tokenizer, val_records[: run["sample_examples"]], labels)
+    budget = TimeBudget(time_budget_hours if time_budget_hours is not None
+                        else run["time_budget_hours"], save=checkpoints)
+    callbacks = [budget]
+    sampler = None
+    if samples:
+        sampler = SampleOutputs(tokenizer, val_records[: run["sample_examples"]], labels)
+        callbacks.append(sampler)
     targs = TrainingArguments(
         output_dir=str(output_dir), run_name=output_dir.name, seed=tr["seed"],
-        num_train_epochs=tr["epochs"], max_steps=args.max_steps or -1,
+        num_train_epochs=tr["epochs"], max_steps=max_steps or -1,
         per_device_train_batch_size=tr["per_device_batch_size"],
         per_device_eval_batch_size=1,
         gradient_accumulation_steps=tr["gradient_accumulation_steps"],
@@ -201,31 +231,60 @@ def main(argv: list[str] | None = None) -> int:
         warmup_steps=max(1, round(tr["warmup_ratio"] * total_steps)),
         max_grad_norm=tr["max_grad_norm"], fp16=on_gpu,
         logging_steps=run["logging_steps"], logging_first_step=True,
-        eval_strategy="steps", eval_steps=run["eval_steps"], prediction_loss_only=True,
-        save_strategy="steps", save_steps=run["save_steps"],
+        eval_strategy="steps" if periodic_eval else "no", eval_steps=run["eval_steps"],
+        prediction_loss_only=True,
+        save_strategy="steps" if checkpoints else "no", save_steps=run["save_steps"],
         save_total_limit=run["save_total_limit"],
         report_to=["wandb"] if use_wandb else "none",
         push_to_hub=bool(repo), hub_model_id=repo, hub_strategy="checkpoint",
         hub_private_repo=True,
+        # without this, a save made while the previous upload is still running is not
+        # pushed at all, e.g. the time-budget save that a new session resumes from
+        hub_always_push=True,
         remove_unused_columns=False, dataloader_num_workers=0,
     )
     trainer = LoggingTrainer(
         model=model, args=targs, train_dataset=train_ds, eval_dataset=eval_ds,
         data_collator=DataCollatorForSeq2Seq(tokenizer, padding=True,
                                              label_pad_token_id=IGNORE_INDEX),
-        callbacks=[budget, samples],
+        callbacks=callbacks,
     )
-    samples.trainer = trainer
-    trainer.train(resume_from_checkpoint=checkpoint)
+    if sampler:
+        sampler.trainer = trainer
+    result = trainer.train(resume_from_checkpoint=checkpoint)
+    return {"trainer": trainer, "train_metrics": result.metrics, "tokenizer": tokenizer, "labels": labels,
+            "val_records": val_records, "stopped": budget.stopped, "repo": repo,
+            "output_dir": output_dir, "steps": trainer.state.global_step,
+            "max_steps": trainer.state.max_steps}
 
-    if budget.stopped:
-        print(f"\nstopped at step {trainer.state.global_step}/{trainer.state.max_steps} on the time "
+
+def main(argv: list[str] | None = None) -> int:
+    cfg = load_config("train")
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--model", default=cfg["base_model"])
+    ap.add_argument("--limit-train", type=int, help="first N train clauses (a local check)")
+    ap.add_argument("--max-steps", type=int, help="stop after N optimizer steps (a local check)")
+    ap.add_argument("--output", default=cfg["run"]["output_dir"])
+    ap.add_argument("--no-push", action="store_true", help="don't push checkpoints to the Hub")
+    ap.add_argument("--fresh", action="store_true", help="ignore existing checkpoints")
+    ap.add_argument("--learning-rate", type=float, help="override training.learning_rate")
+    ap.add_argument("--lora-r", type=int, help="override lora.r")
+    ap.add_argument("--lora-alpha", type=int, help="override lora.alpha")
+    ap.add_argument("--epochs", type=float, help="override training.epochs")
+    args = ap.parse_args(argv)
+    cfg = with_overrides(cfg, args.learning_rate, args.lora_r, args.lora_alpha, args.epochs)
+
+    out = train(cfg, model_name=args.model, output=args.output, limit_train=args.limit_train,
+                max_steps=args.max_steps, push=not args.no_push, fresh=args.fresh)
+    trainer, repo = out["trainer"], out["repo"]
+    if out["stopped"]:
+        print(f"\nstopped at step {out['steps']}/{out['max_steps']} on the time "
               f"budget; checkpoint saved{' and pushed to ' + repo if repo else ''}. "
               "Run the same command again (a new session is fine) to resume.")
         return 0
-    final = output_dir / "adapter"
+    final = out["output_dir"] / "adapter"
     trainer.save_model(str(final))
-    tokenizer.save_pretrained(str(final))
+    out["tokenizer"].save_pretrained(str(final))
     if repo:
         trainer.push_to_hub(commit_message="final adapter")
     print(f"\nTRAINING DONE: adapter in {final}" + (f" and at https://huggingface.co/{repo}" if repo else ""))

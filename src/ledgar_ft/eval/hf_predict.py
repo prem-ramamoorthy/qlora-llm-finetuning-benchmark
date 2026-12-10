@@ -2,6 +2,13 @@
 
     python -m ledgar_ft.eval.hf_predict --adapter outputs/lora/adapter --set val
     python -m ledgar_ft.eval.hf_predict --adapter <user>/<repo> --subfolder last-checkpoint
+    python -m ledgar_ft.eval.hf_predict --set val          # no adapter: Qwen3-8B-Base as is
+
+Without --adapter it scores the untuned base model with exactly the same prompt,
+decoding and label constraint, so base vs fine-tuned differ only by the adapter. The base
+model never learned the chat format (it rarely answers with a bare label and doesn't
+stop), so expect nearly every answer to be invalid without the constraint: its score is
+what the label constraint gets out of it.
 
 Runs on the Kaggle GPUs (base in fp16 split over both, like training). The prompt is
 rendered exactly as in training (tokenization.render_prompt). Greedy, batched, stops at
@@ -119,7 +126,8 @@ def main(argv: list[str] | None = None) -> int:
 
     ecfg, tcfg = load_config("eval"), load_config("train")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--adapter", required=True, help="local folder or Hugging Face repo id")
+    ap.add_argument("--adapter", help="local folder or Hugging Face repo id; "
+                    "omit to score the base model without an adapter")
     ap.add_argument("--subfolder", help="adapter subfolder in the repo, e.g. last-checkpoint")
     ap.add_argument("--base", default=ecfg["finetuned"]["base_model"])
     ap.add_argument("--set", default="val", choices=list(ecfg["sets"]))
@@ -132,11 +140,14 @@ def main(argv: list[str] | None = None) -> int:
     records, labels = load_set(args.set, args.limit)
     tokenizer = AutoTokenizer.from_pretrained(args.base)
     model = load_model(args.base, tcfg)
-    model = PeftModel.from_pretrained(model, args.adapter, subfolder=args.subfolder)
-    name = args.name or (f"hf-{slug(args.base)}-lora-{args.set}"
+    if args.adapter:
+        model = PeftModel.from_pretrained(model, args.adapter, subfolder=args.subfolder)
+    kind = "lora" if args.adapter else "base"
+    name = args.name or (f"hf-{slug(args.base)}-{kind}-{args.set}"
                          + (f"-first{args.limit}" if args.limit else ""))
-    run = Run(name, {"backend": "hf", "model": f"{args.base} + {args.adapter}"
-                     + (f"/{args.subfolder}" if args.subfolder else ""),
+    run = Run(name, {"backend": "hf", "model": args.base + (
+                         f" + {args.adapter}" + (f"/{args.subfolder}" if args.subfolder else "")
+                         if args.adapter else " (no adapter)"),
                      "set": args.set, "mode": args.mode, "batch_size": args.batch_size})
     todo = run.todo(records)
     print(f"{name}: {len(records)} clauses, {len(records) - len(todo)} already done")

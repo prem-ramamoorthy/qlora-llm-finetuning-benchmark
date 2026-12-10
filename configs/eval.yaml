@@ -10,6 +10,12 @@ sets:
   official_test: data/processed/official_test_chat.jsonl
 runs_dir: reports/runs            # one folder per run: predictions.jsonl + run.json
 
+bootstrap:                        # 95% intervals in evaluate: resample the set with replacement
+  resamples: 1000
+  level: 0.95
+  seed: 42
+top_confusions: 10                # most confused label pairs per run in reports/results.md
+
 max_new_tokens: 48                # a label is at most ~10 tokens; caps a rambling free answer
 
 ollama:

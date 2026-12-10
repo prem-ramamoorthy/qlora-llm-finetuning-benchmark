@@ -23,8 +23,12 @@ Stages (STAGES, comma-separated, run in the order given):
   openai      GPT-4o baseline (Secret OPENAI_API_KEY; a full val run costs ~$2)     CPU
   encoder     Legal-BERT classifier baseline                                        GPU
   train       full LoRA run; resumes from the last checkpoint (Hub) when rerun      GPU
+  sweep       W&B sweep over learning rate, rank, epochs (configs/sweep.yaml); runs
+              trials while they fit in the session, rerun with SWEEP_ID to go on    GPU
+  predict_base  Qwen3-8B-Base without an adapter on EVAL_SET (same prompt/decoding) GPU
   predict_ft  fine-tuned model (base + adapter) on EVAL_SET                         GPU
-  evaluate    score every run in reports/runs, write reports/results.md             CPU
+  evaluate    score every run in reports/runs (macro/micro-F1 with bootstrap 95%
+              intervals, per-class F1, confusion matrix) -> reports/results.md      CPU
 
 Per-run settings (environment variables):
   STAGES      default "data,smoke"
@@ -32,11 +36,14 @@ Per-run settings (environment variables):
   LIMIT       first N clauses only, for a quick check of a prediction stage
   ADAPTER     for predict_ft: Hub repo id or folder (default outputs/lora/adapter)
   FORCE_DATA  1 = rebuild the data even if it is current
+  SWEEP_ID    for sweep: empty = create a new sweep (its id is printed and saved in
+              reports/sweep/); ENTITY/PROJECT/ID = continue that sweep
+  SWEEP_COUNT for sweep: at most this many trials in this session (default: as many as fit)
 
 Kaggle Secrets (Add-ons -> Secrets), all optional:
   GITHUB_TOKEN    only if the repo is private
   HF_TOKEN        model downloads; needed by `train` to push checkpoints (resume)
-  WANDB_API_KEY   training curves in W&B
+  WANDB_API_KEY   training curves in W&B; needed by `sweep`
   OPENAI_API_KEY  the `openai` stage
 
 Results to keep (predictions, the review sheet) are zipped into
@@ -61,6 +68,10 @@ FORCE_DATA = os.environ.get("FORCE_DATA", "0") == "1"
 EVAL_SET = os.environ.get("EVAL_SET", "val")
 LIMIT = os.environ.get("LIMIT")
 ADAPTER = os.environ.get("ADAPTER") or str(WORKDIR / "outputs" / "lora" / "adapter")
+SWEEP_ID = os.environ.get("SWEEP_ID") or "new"
+SWEEP_COUNT = os.environ.get("SWEEP_COUNT") or "99"
+# when this session started: the sweep only starts a trial that fits before Kaggle's 12 h
+os.environ.setdefault("SESSION_START", str(time.time()))
 
 PY = sys.executable
 VLLM_VENV = Path("/tmp/vllm-venv")          # vLLM pins its own torch: keep it apart
@@ -82,14 +93,17 @@ def stage_commands(stage: str) -> list[list[str]]:
         "openai": [m("ledgar_ft.eval.predict", "--backend", "openai", "--set", EVAL_SET, *limit)],
         "encoder": [m("ledgar_ft.baselines.encoder", "--sets", EVAL_SET, *limit)],
         "train": [m("ledgar_ft.train.lora")],
+        "sweep": [m("ledgar_ft.train.sweep", "agent", "--sweep-id", SWEEP_ID,
+                    "--count", SWEEP_COUNT)],
+        "predict_base": [m("ledgar_ft.eval.hf_predict", "--set", EVAL_SET, *limit)],
         "predict_ft": [m("ledgar_ft.eval.hf_predict", "--adapter", ADAPTER, "--set", EVAL_SET, *limit)],
         "evaluate": [m("ledgar_ft.eval.evaluate")],
     }[stage]
 
 
 ALL_STAGES = ["data", "review", "freeze", "smoke", "ollama", "vllm", "openai", "encoder", "train",
-              "predict_ft", "evaluate"]
-GPU_STAGES = {"smoke", "ollama", "vllm", "encoder", "train", "predict_ft"}
+              "sweep", "predict_base", "predict_ft", "evaluate"]
+GPU_STAGES = {"smoke", "ollama", "vllm", "encoder", "train", "sweep", "predict_base", "predict_ft"}
 # Everything the processed data depends on: a new commit touching any of these rebuilds it.
 DATA_SOURCES = ["data/raw", "data/review", "src/ledgar_ft/data", "src/ledgar_ft/prompts.py",
                 "src/ledgar_ft/train/tokenization.py", "configs/data.yaml"]
@@ -217,13 +231,20 @@ def check_openai() -> None:
         raise RuntimeError("stage openai needs the Kaggle Secret OPENAI_API_KEY")
 
 
-SETUP = {"ollama": setup_ollama, "vllm": setup_vllm, "openai": check_openai}
+def check_wandb() -> None:
+    if not os.environ.get("WANDB_API_KEY"):
+        raise RuntimeError("stage sweep needs the Kaggle Secret WANDB_API_KEY")
+
+
+SETUP = {"ollama": setup_ollama, "vllm": setup_vllm, "openai": check_openai,
+         "sweep": check_wandb}
 
 
 def zip_outputs() -> None:
     """Predictions, scores and the review sheet in one file to download."""
     import zipfile
-    paths = [p for pattern in ("reports/runs/*/*.json*", "reports/results.md",
+    paths = [p for pattern in ("reports/runs/*/*.json*", "reports/runs/*/*.csv",
+                               "reports/results.md", "reports/sweep/*/*",
                                "data/review/*.csv", "data/frozen.json",
                                "data/processed/data_report.json",
                                "data/processed/label_changes.jsonl")
@@ -289,7 +310,7 @@ def main() -> None:
             if stage in GPU_STAGES and n_gpu == 0:
                 raise RuntimeError(f"stage {stage!r} needs a GPU: Settings -> Accelerator -> GPU T4 x2")
             log(f"stage {stage}" + (f" on {EVAL_SET}" if stage in ("ollama", "vllm", "openai",
-                                    "encoder", "predict_ft") else ""))
+                                    "encoder", "predict_base", "predict_ft") else ""))
         t = time.time()
         if stage in SETUP:
             SETUP[stage]()
