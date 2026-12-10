@@ -35,6 +35,8 @@ Per-run settings (environment variables):
   EVAL_SET    val (default), test or official_test, for the prediction stages
   LIMIT       first N clauses only, for a quick check of a prediction stage
   ADAPTER     for predict_ft: Hub repo id or folder (default outputs/lora/adapter)
+              if that folder is missing (new session) predict_ft falls back to its latest
+              checkpoint-N, then the Hub repo `train` pushed to (needs HF_TOKEN)
   FORCE_DATA  1 = rebuild the data even if it is current
   SWEEP_ID    for sweep: empty = create a new sweep (its id is printed and saved in
               reports/sweep/); ENTITY/PROJECT/ID = continue that sweep

@@ -22,6 +22,7 @@ latency is measured later with Ollama on the merged GGUF.
 import argparse
 import sys
 import time
+from pathlib import Path
 
 import torch
 
@@ -118,6 +119,66 @@ def predict(model, tokenizer, records, labels, batch_size, max_new_tokens, mode)
     return [prediction(r, labels, f, c) for r, f, c in zip(records, free, forced)]
 
 
+def is_local_path(adapter: str) -> bool:
+    """A Hub repo id is exactly `namespace/name`; anything else, or a path that exists, is
+    a local folder."""
+    return Path(adapter).exists() or Path(adapter).is_absolute() or adapter.count("/") != 1
+
+
+def resolve_adapter(adapter: str, subfolder: str | None,
+                    hub_repo: str | None = None) -> tuple[str, str | None]:
+    """Where to load the adapter from, as (folder or repo id, subfolder).
+
+    A local folder without adapter_config.json is what a new Kaggle session sees:
+    /kaggle/working starts empty, so outputs/lora/adapter only exists if `train` finished in
+    this same session. Then fall back to, in order:
+      1. the newest checkpoint-N next to it (a run that stopped on its time budget here);
+      2. the Hub repo the training run pushed to: the final adapter at its root, else
+         last-checkpoint/ (an unfinished run).
+    hub_repo: the training repo; None means look it up (needs HF_TOKEN)."""
+    if not is_local_path(adapter):
+        return adapter, subfolder                    # Hub repo id: PEFT checks it itself
+    folder = Path(adapter) / (subfolder or "")
+    if (folder / "adapter_config.json").exists():
+        return adapter, subfolder
+
+    checkpoints = sorted(Path(adapter).parent.glob("checkpoint-*/adapter_config.json"),
+                         key=lambda p: int(p.parent.name.split("-")[-1]))
+    if checkpoints:
+        ckpt = str(checkpoints[-1].parent)
+        print(f"WARNING: no final adapter in {folder}; using the latest checkpoint {ckpt} "
+              "(training did not finish: not a final result)")
+        return ckpt, None
+
+    if hub_repo is None:
+        from ledgar_ft.train.lora import hub_repo as find_repo
+        hub_repo = find_repo(load_config("train")["run"]["hub_repo"])
+    if hub_repo:
+        from huggingface_hub import list_repo_files
+        try:
+            files = set(list_repo_files(hub_repo))
+        except Exception as e:                       # repo missing, no access, offline
+            files = set()
+            print(f"could not list Hub repo {hub_repo}: {type(e).__name__}: {e}")
+        if "adapter_config.json" in files:
+            print(f"no adapter in {folder}; using the final adapter from the Hub: {hub_repo}")
+            return hub_repo, None
+        if "last-checkpoint/adapter_config.json" in files:
+            print(f"WARNING: no adapter in {folder} and no final adapter on the Hub; using "
+                  f"{hub_repo}/last-checkpoint (training did not finish: not a final result)")
+            return hub_repo, "last-checkpoint"
+
+    sys.exit(
+        f"PREDICTION STOPPED: no adapter_config.json in {folder}, no checkpoint-N next to it"
+        + (f", and no adapter in the Hub repo {hub_repo}" if hub_repo else
+           ", and no HF_TOKEN to look on the Hub") + ".\n"
+        "On Kaggle /kaggle/working is empty in every new session, so the local adapter only "
+        "exists if `train` finished in this same session. Either add the HF_TOKEN secret "
+        "(training pushes the adapter to <your HF user>/ledgar-qwen3-8b-lora), pass a Hub "
+        "repo id with --adapter (ADAPTER=<user>/<repo> in the bootstrap), or run "
+        "STAGES=train,predict_ft in one session.")
+
+
 def main(argv: list[str] | None = None) -> int:
     from peft import PeftModel
     from transformers import AutoTokenizer
@@ -137,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--name")
     args = ap.parse_args(argv)
 
+    if args.adapter:                     # before loading 16 GB of weights, so it fails fast
+        args.adapter, args.subfolder = resolve_adapter(args.adapter, args.subfolder)
     records, labels = load_set(args.set, args.limit)
     tokenizer = AutoTokenizer.from_pretrained(args.base)
     model = load_model(args.base, tcfg)
