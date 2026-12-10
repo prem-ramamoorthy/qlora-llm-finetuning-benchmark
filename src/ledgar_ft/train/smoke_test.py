@@ -10,7 +10,11 @@ writes it). --skip-data-check is for a hand-made file that has no report.
 
 Fails if the loss is not finite, if no step produced a finite gradient norm (with fp16,
 the loss scaler skips a step whose gradients overflow, so a run can "finish" without
-learning anything), or if the LoRA weights did not change.
+learning anything), or if the LoRA weights or the chat-token rows did not change.
+
+Also reports P(<|im_end|>) right after the gold label, before and after training, and
+whether each generation stopped: the base model's chat tokens are untrained (see
+adapter.py), so this shows whether it is learning to stop.
 
 Kaggle (T4 x2, the real model split over both GPUs):
     python -m ledgar_ft.train.smoke_test --data /kaggle/input/<dataset>/train_chat.jsonl
@@ -26,15 +30,15 @@ import sys
 import time
 
 import torch
-from peft import LoraConfig, get_peft_model
-from transformers import (AutoModelForCausalLM, AutoTokenizer, DataCollatorForSeq2Seq,
-                          Trainer, TrainerCallback, TrainingArguments)
+from transformers import (AutoTokenizer, DataCollatorForSeq2Seq, Trainer, TrainerCallback,
+                          TrainingArguments)
 
 from ledgar_ft.config import load_config, resolve
 from ledgar_ft.data.validate import REPORT_NAME, report_problem
 from ledgar_ft.io import read_jsonl
 from ledgar_ft.labels import load_labels
 from ledgar_ft.prompts import parse_label
+from ledgar_ft.train.adapter import add_lora, input_device, load_model, token_rows
 from ledgar_ft.train.tokenization import IGNORE_INDEX, IM_END, check_template, encode
 
 
@@ -54,6 +58,20 @@ def lora_b_norm(model) -> float:
                for n, p in model.named_parameters() if "lora_B" in n)
 
 
+def p_stop(model, tokenizer, records: list[dict], max_length: int) -> list[float]:
+    """Teacher-forced probability of <|im_end|> right after the gold label."""
+    was_training = model.training
+    model.eval()
+    probs = []
+    for rec in records:
+        ids = torch.tensor([encode(tokenizer, rec["messages"], max_length)["input_ids"]])
+        with torch.no_grad():  # the last token is <|im_end|>; position -2 predicts it
+            logits = model(input_ids=ids.to(input_device(model)), logits_to_keep=2).logits
+        probs.append(torch.softmax(logits[0, 0].float(), -1)[ids[0, -1]].item())
+    model.train(was_training)
+    return probs
+
+
 def parse_args(cfg: dict) -> argparse.Namespace:
     smoke = cfg["smoke"]
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -69,20 +87,6 @@ def parse_args(cfg: dict) -> argparse.Namespace:
     p.add_argument("--skip-data-check", action="store_true",
                    help=f"run without a passing {REPORT_NAME} next to --data")
     return p.parse_args()
-
-
-def load_model(name: str, cfg: dict):
-    if torch.cuda.is_available():
-        n_gpu = torch.cuda.device_count()
-        max_memory = {i: cfg["max_memory"][i] for i in range(n_gpu) if i in cfg["max_memory"]}
-        model = AutoModelForCausalLM.from_pretrained(
-            name, dtype=torch.float16, device_map="auto",
-            max_memory=max_memory or None, attn_implementation="sdpa")
-        print(f"GPUs: {n_gpu} | device map: {sorted(set(model.hf_device_map.values()), key=str)}")
-    else:
-        model = AutoModelForCausalLM.from_pretrained(name, dtype=torch.float32)
-        print("No CUDA: running on CPU in fp32")
-    return model
 
 
 def main() -> None:
@@ -129,12 +133,14 @@ def main() -> None:
     # Works on transformers 4.x and 5.x (5.x warns it is renamed to activation_checkpointing_*)
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.enable_input_require_grads()
-    lora = cfg["lora"]
-    model = get_peft_model(model, LoraConfig(
-        r=lora["r"], lora_alpha=lora["alpha"], lora_dropout=lora["dropout"],
-        target_modules=lora["target_modules"], bias="none", task_type="CAUSAL_LM"))
+    model = add_lora(model, tokenizer, cfg["lora"])
     print("[3/6] ", end="")
     model.print_trainable_parameters()
+    rows_before = token_rows(model)
+    print(f"      chat-token rows trained: {cfg['lora'].get('trainable_tokens')} "
+          f"in {sorted(n.split('.token_adapter')[0].split('.')[-1] for n in rows_before)}")
+    gen_records = records[: args.n_generate]
+    stop_before = p_stop(model, tokenizer, gen_records, args.max_length)
 
     # 4. A few training steps
     recorder = LogRecorder()
@@ -169,27 +175,38 @@ def main() -> None:
     b_norm = lora_b_norm(model)
     assert b_norm > 0, "LoRA B weights are still zero: no update reached the adapter"
     print(f"      LoRA B |w| sum: 0 -> {b_norm:.4f} (adapter was updated)")
+    for name, before in rows_before.items():
+        moved = (model.get_parameter(name).detach().float() - before).abs().max().item()
+        assert moved > 0, f"{name} did not change: the chat-token rows are not training"
+    if rows_before:
+        print(f"      chat-token rows changed ({len(rows_before)} tensors)")
     if on_gpu:
         peaks = [torch.cuda.max_memory_allocated(i) / 2**30 for i in range(torch.cuda.device_count())]
         print("      peak GPU memory: " + ", ".join(f"GPU{i} {g:.1f} GiB" for i, g in enumerate(peaks)))
 
     # 5. Generate on a few examples and parse the label
+    stop_after = p_stop(model, tokenizer, gen_records, args.max_length)
+    print("[5/6] P(<|im_end|> after the gold label): "
+          + ", ".join(f"{a:.3f} -> {b:.3f}" for a, b in zip(stop_before, stop_after)))
     model.eval()
     stop_ids = [tokenizer.convert_tokens_to_ids(IM_END), tokenizer.eos_token_id]
-    print(f"[5/6] generate on {args.n_generate} examples:")
-    for rec in records[: args.n_generate]:
+    print(f"      generate on {len(gen_records)} examples:")
+    for rec in gen_records:
         prompt = tokenizer.apply_chat_template(rec["messages"][:-1], tokenize=False,
                                                add_generation_prompt=True,
                                                enable_thinking=False)
         inputs = tokenizer(prompt, return_tensors="pt", add_special_tokens=False)
-        inputs = inputs.to(model.get_input_embeddings().weight.device)
+        inputs = inputs.to(input_device(model))
         with torch.no_grad():
             out = model.generate(**inputs, max_new_tokens=16, do_sample=False,
                                  eos_token_id=stop_ids, pad_token_id=tokenizer.pad_token_id,
                                  use_cache=True)
-        reply = tokenizer.decode(out[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+        new = out[0, inputs["input_ids"].shape[1]:]
+        stopped = new[-1].item() in stop_ids
+        reply = tokenizer.decode(new, skip_special_tokens=True)
         pred = parse_label(reply, labels)
-        print(f"      gold={rec['label']!r} reply={reply.strip()!r} parsed={pred!r}")
+        print(f"      gold={rec['label']!r} reply={reply.strip()!r} parsed={pred!r} "
+              f"stopped={stopped}")
 
     # 6. Save the adapter
     model.save_pretrained(output_dir / "adapter")

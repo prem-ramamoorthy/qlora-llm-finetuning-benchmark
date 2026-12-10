@@ -1,0 +1,237 @@
+"""Full 16-bit LoRA run: Qwen3-8B-Base on the 10,000 training clauses, Kaggle T4 x2.
+
+    python -m ledgar_ft.train.lora              # starts, or resumes from the last checkpoint
+
+Settings are in configs/train.yaml (lora, training, run). One process, the fp16 base
+split over both GPUs, LoRA r64 on all linear layers plus the four chat-token rows (see
+adapter.py), fp16 mixed precision with fp32 adapter weights, gradient checkpointing.
+
+Two epochs take ~14 h, more than one Kaggle session (12 h). So:
+  - a checkpoint every run.save_steps optimizer steps, each pushed to the Hugging Face
+    Hub (private repo, `last-checkpoint/` holds optimizer and scheduler state too);
+  - after run.time_budget_hours the run saves, pushes and stops cleanly;
+  - the next run resumes from the local checkpoint, or from the Hub one in a new session.
+
+Logged (W&B when WANDB_API_KEY is set, and the notebook output): loss, learning rate,
+grad norm, peak memory per GPU, val loss on run.eval_examples clauses every
+run.eval_steps, and at 50% and at the end greedy answers on run.sample_examples val
+clauses (accuracy, valid-label rate, stop rate, a few examples).
+
+Refuses to start on data that hasn't passed validation or differs from data/frozen.json.
+"""
+import argparse
+import math
+import os
+import sys
+import time
+
+import torch
+from transformers import (AutoTokenizer, DataCollatorForSeq2Seq, Trainer, TrainerCallback,
+                          TrainingArguments)
+
+from ledgar_ft.config import load_config, resolve
+from ledgar_ft.data import freeze
+from ledgar_ft.data.validate import report_problem
+from ledgar_ft.eval.predict import extract_label
+from ledgar_ft.io import read_jsonl
+from ledgar_ft.labels import load_labels
+from ledgar_ft.train.adapter import add_lora, load_model
+from ledgar_ft.train.tokenization import IGNORE_INDEX, check_template, encode
+
+
+class LoggingTrainer(Trainer):
+    """Adds the peak memory of each GPU to every training log line."""
+
+    def log(self, logs: dict, *args, **kwargs) -> None:
+        if torch.cuda.is_available() and "loss" in logs:
+            for i in range(torch.cuda.device_count()):
+                logs[f"gpu{i}_peak_gb"] = round(torch.cuda.max_memory_allocated(i) / 2**30, 2)
+        super().log(logs, *args, **kwargs)
+
+
+class TimeBudget(TrainerCallback):
+    """Save (and push) and stop once the session has used its budget."""
+
+    def __init__(self, hours: float):
+        self.deadline, self.hours, self.stopped = time.time() + hours * 3600, hours, False
+
+    def on_step_end(self, args, state, control, **kwargs):
+        if time.time() > self.deadline and not self.stopped:
+            print(f"\ntime budget of {self.hours} h reached at step {state.global_step}: "
+                  "saving, pushing and stopping", flush=True)
+            control.should_save = control.should_training_stop = True
+            self.stopped = True
+
+
+class SampleOutputs(TrainerCallback):
+    """Greedy answers on a few val clauses at 50% of training and at the end."""
+
+    def __init__(self, tokenizer, records: list[dict], labels: list[str]):
+        self.tokenizer, self.records, self.labels = tokenizer, records, labels
+        self.trainer = None
+        self.done_half = False
+
+    def run(self, model, tag: str, step: int) -> None:
+        from ledgar_ft.eval.hf_predict import generate
+        t = time.time()
+        outs = generate(model, self.tokenizer, self.records, self.labels, batch_size=4,
+                        max_new_tokens=24)
+        preds = [extract_label(c.text, self.labels) for c in outs]
+        n = len(outs)
+        metrics = {f"sample/accuracy": sum(p == r["label"] for p, r in zip(preds, self.records)) / n,
+                   f"sample/valid_label": sum(p is not None for p in preds) / n,
+                   f"sample/stopped": sum(c.extra["stopped"] for c in outs) / n}
+        print(f"\n[{tag} @ step {step}] {n} val clauses in {time.time() - t:.0f}s: "
+              + ", ".join(f"{k.split('/')[1]} {v:.0%}" for k, v in metrics.items()))
+        for c, r in list(zip(outs, self.records))[:6]:
+            print(f"    gold={r['label']!r} answer={c.text.strip()[:60]!r} stopped={c.extra['stopped']}")
+        if self.trainer is not None:
+            self.trainer.log(metrics)
+
+    def on_step_end(self, args, state, control, model=None, **kwargs):
+        if not self.done_half and state.global_step >= state.max_steps // 2:
+            self.done_half = True
+            self.run(model, "halfway", state.global_step)
+
+    def on_train_end(self, args, state, control, model=None, **kwargs):
+        if state.global_step >= state.max_steps:
+            self.run(model, "end", state.global_step)
+
+
+def hub_repo(cfg_repo: str | None) -> str | None:
+    if not os.environ.get("HF_TOKEN"):
+        return None
+    if cfg_repo:
+        return cfg_repo
+    from huggingface_hub import whoami
+    return f"{whoami()['name']}/ledgar-qwen3-8b-lora"
+
+
+def find_checkpoint(output_dir, repo: str | None) -> str | None:
+    """Latest local checkpoint-N, else the Hub repo's last-checkpoint/, else None."""
+    local = sorted(output_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
+    if local:
+        return str(local[-1])
+    if repo:
+        from huggingface_hub import list_repo_files, snapshot_download
+        try:
+            files = list_repo_files(repo)
+        except Exception:
+            return None                      # repo not created yet: a fresh start
+        if any(f.startswith("last-checkpoint/") for f in files):
+            print(f"downloading {repo}/last-checkpoint to resume")
+            snapshot_download(repo, allow_patterns=["last-checkpoint/*"],
+                                     local_dir=output_dir / "from-hub")
+            return str(output_dir / "from-hub" / "last-checkpoint")
+    return None
+
+
+def check_data(data_path, labels_path) -> None:
+    problem = report_problem(data_path.parent, [data_path, labels_path])
+    if problem:
+        sys.exit(f"TRAINING STOPPED: {problem}")
+    diffs = freeze.check()
+    if diffs:
+        sys.exit("TRAINING STOPPED: the data differs from data/frozen.json:\n  " + "\n  ".join(diffs))
+
+
+def main(argv: list[str] | None = None) -> int:
+    cfg = load_config("train")
+    tr, run = cfg["training"], cfg["run"]
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--model", default=cfg["base_model"])
+    ap.add_argument("--limit-train", type=int, help="first N train clauses (a local check)")
+    ap.add_argument("--max-steps", type=int, help="stop after N optimizer steps (a local check)")
+    ap.add_argument("--output", default=run["output_dir"])
+    ap.add_argument("--no-push", action="store_true", help="don't push checkpoints to the Hub")
+    ap.add_argument("--fresh", action="store_true", help="ignore existing checkpoints")
+    args = ap.parse_args(argv)
+    on_gpu = torch.cuda.is_available()
+
+    train_path, val_path = resolve(cfg["train_path"]), resolve(cfg["val_path"])
+    labels_path = train_path.parent / "labels.json"
+    check_data(train_path, labels_path)
+    labels = load_labels(labels_path)
+    train_records = read_jsonl(train_path)[: args.limit_train]
+    val_records = read_jsonl(val_path)
+
+    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    check_template(tokenizer, train_records[0]["messages"])
+    t = time.time()
+    keys = ("input_ids", "attention_mask", "labels")
+    train_ds = [{k: e[k] for k in keys} for e in
+                (encode(tokenizer, r["messages"], cfg["max_seq_length"]) for r in train_records)]
+    eval_ds = [{k: e[k] for k in keys} for e in
+               (encode(tokenizer, r["messages"], cfg["max_seq_length"])
+                for r in val_records[: run["eval_examples"]])]
+    print(f"tokenized {len(train_ds):,} train + {len(eval_ds)} val clauses in {time.time() - t:.0f}s")
+
+    per_step = tr["per_device_batch_size"] * tr["gradient_accumulation_steps"]
+    total_steps = args.max_steps or math.ceil(len(train_ds) / per_step) * tr["epochs"]
+    repo = None if args.no_push else hub_repo(run["hub_repo"])
+    if not repo and not args.no_push:
+        print("WARNING: no HF_TOKEN, so checkpoints stay on this machine only: a run cut off "
+              "by the Kaggle session limit cannot resume in a new session")
+    output_dir = resolve(args.output)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint = None if args.fresh else find_checkpoint(output_dir, repo)
+    use_wandb = bool(os.environ.get("WANDB_API_KEY"))
+    if use_wandb:
+        os.environ.setdefault("WANDB_PROJECT", run["wandb_project"])
+    print(f"{total_steps} optimizer steps of {per_step} clauses | hub: {repo or 'off'} | "
+          f"W&B: {'on' if use_wandb else 'off'} | "
+          + (f"resuming from {checkpoint}" if checkpoint else "fresh start"))
+
+    model = load_model(args.model, cfg)
+    model.config.use_cache = False
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    model.enable_input_require_grads()
+    model = add_lora(model, tokenizer, cfg["lora"])
+    model.print_trainable_parameters()
+
+    budget = TimeBudget(run["time_budget_hours"])
+    samples = SampleOutputs(tokenizer, val_records[: run["sample_examples"]], labels)
+    targs = TrainingArguments(
+        output_dir=str(output_dir), run_name=output_dir.name, seed=tr["seed"],
+        num_train_epochs=tr["epochs"], max_steps=args.max_steps or -1,
+        per_device_train_batch_size=tr["per_device_batch_size"],
+        per_device_eval_batch_size=1,
+        gradient_accumulation_steps=tr["gradient_accumulation_steps"],
+        learning_rate=tr["learning_rate"], lr_scheduler_type=tr["lr_scheduler"],
+        warmup_steps=max(1, round(tr["warmup_ratio"] * total_steps)),
+        max_grad_norm=tr["max_grad_norm"], fp16=on_gpu,
+        logging_steps=run["logging_steps"], logging_first_step=True,
+        eval_strategy="steps", eval_steps=run["eval_steps"], prediction_loss_only=True,
+        save_strategy="steps", save_steps=run["save_steps"],
+        save_total_limit=run["save_total_limit"],
+        report_to=["wandb"] if use_wandb else "none",
+        push_to_hub=bool(repo), hub_model_id=repo, hub_strategy="checkpoint",
+        hub_private_repo=True,
+        remove_unused_columns=False, dataloader_num_workers=0,
+    )
+    trainer = LoggingTrainer(
+        model=model, args=targs, train_dataset=train_ds, eval_dataset=eval_ds,
+        data_collator=DataCollatorForSeq2Seq(tokenizer, padding=True,
+                                             label_pad_token_id=IGNORE_INDEX),
+        callbacks=[budget, samples],
+    )
+    samples.trainer = trainer
+    trainer.train(resume_from_checkpoint=checkpoint)
+
+    if budget.stopped:
+        print(f"\nstopped at step {trainer.state.global_step}/{trainer.state.max_steps} on the time "
+              f"budget; checkpoint saved{' and pushed to ' + repo if repo else ''}. "
+              "Run the same command again (a new session is fine) to resume.")
+        return 0
+    final = output_dir / "adapter"
+    trainer.save_model(str(final))
+    tokenizer.save_pretrained(str(final))
+    if repo:
+        trainer.push_to_hub(commit_message="final adapter")
+    print(f"\nTRAINING DONE: adapter in {final}" + (f" and at https://huggingface.co/{repo}" if repo else ""))
+    print(f"next: python -m ledgar_ft.eval.hf_predict --adapter {repo or final} --set val")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

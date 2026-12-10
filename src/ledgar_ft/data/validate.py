@@ -14,6 +14,9 @@ ERROR (would corrupt training or the benchmark):
   - near-duplicates (Jaccard >= near_dup.threshold) within a set or across sets
   - processed labels.json differs from data/raw
   - tokenizer (when run): template mismatch, answer cut, or a row over max_seq_length
+  - official_test (the LexGLUE test split, kept as published): missing, wrong row count,
+    or the same row/chat errors as above. It is exempt from the duplicate and coverage
+    checks: it overlaps our test set and train by design.
 WARNING (reported; the run goes on):
   - near-duplicates across sets between validate.review_threshold and near_dup.threshold
   - label missing from a set, or under its min_per_label floor; set smaller than asked
@@ -263,6 +266,22 @@ def validate(tokenizer_mode: str = "auto") -> Report:
         check_rows(name, rows[name], labels, vcfg["min_words"], rep)
         check_chat(name, rows[name], chat[name], labels, rep)
         check_coverage(name, rows[name], labels, cfg["sample"][name], rep)
+    official = processed / "official_test.jsonl"
+    if not official.exists():
+        rep.error("official_test_missing", str(official))
+    else:
+        o_rows = read_jsonl(official)
+        n_raw = sum(1 for line in open(resolve(cfg["raw_dir"]) / cfg["official_test"],
+                                       encoding="utf-8") if line.strip())
+        if len(o_rows) != n_raw:
+            rep.error("official_test_row_count", f"{len(o_rows)} rows, raw split has {n_raw}")
+        check_rows("official_test", o_rows, labels, vcfg["min_words"], rep)
+        check_chat("official_test", o_rows, read_jsonl(processed / "official_test_chat.jsonl"),
+                   labels, rep)
+        rep.stats.setdefault("sets", {})["official_test"] = {
+            "rows": len(o_rows), "labels_present": len({r["label_name"] for r in o_rows}),
+            "min_per_label": min(Counter(r["label_name"] for r in o_rows).values()),
+            "max_per_label": max(Counter(r["label_name"] for r in o_rows).values())}
     if rep.errors:  # structure is broken; the deeper checks would only add noise
         return rep
 

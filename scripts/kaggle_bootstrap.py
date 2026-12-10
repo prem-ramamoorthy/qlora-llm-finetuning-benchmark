@@ -10,18 +10,37 @@ Re-running the cell pulls the latest commit, so the loop is: edit locally -> git
 re-run the cell. Settings are the constants below; for one run you can override them
 with environment variables (e.g. %env STAGES=data).
 
-Stages, in order:
-  data   clean -> split -> format -> validate; stops the run if validation finds an error.
-         Skipped when data/processed passed validation and was built from the current
-         data code (data/raw, src/ledgar_ft/data, prompts.py, tokenization.py,
-         configs/data.yaml); FORCE_DATA=1 rebuilds anyway.
-  smoke  LoRA smoke test on 100 examples with the real model (needs a GPU); refuses to
-         run on data without a passing data_report.json
+Stages (STAGES, comma-separated, run in the order given):
+  data        clean -> split (+ review decisions, official test) -> format -> validate ->
+              freeze check; stops the run on an error. Skipped when data/processed passed
+              validation and was built from the current data code; FORCE_DATA=1 rebuilds.
+  review      write data/review/label_review.csv (clauses to check by hand); download it,
+              fill it in, commit it, then rerun `data`                              CPU
+  freeze      write data/frozen.json (after the review); download, sign, commit    CPU
+  smoke       LoRA smoke test, 100 clauses, 20 steps                                GPU
+  ollama      qwen3:8b baseline in Ollama (installs Ollama, pulls the model)        GPU
+  vllm        the same model (Qwen/Qwen3-8B fp16) in vLLM, own virtualenv           GPU
+  openai      GPT-4o baseline (Secret OPENAI_API_KEY; a full val run costs ~$2)     CPU
+  encoder     Legal-BERT classifier baseline                                        GPU
+  train       full LoRA run; resumes from the last checkpoint (Hub) when rerun      GPU
+  predict_ft  fine-tuned model (base + adapter) on EVAL_SET                         GPU
+  evaluate    score every run in reports/runs, write reports/results.md             CPU
 
-Optional Kaggle Secrets (Add-ons -> Secrets):
-  GITHUB_TOKEN  only if the repo is private
-  HF_TOKEN      Hugging Face token (faster, rate-limit-free model downloads)
-  WANDB_API_KEY for later training runs
+Per-run settings (environment variables):
+  STAGES      default "data,smoke"
+  EVAL_SET    val (default), test or official_test, for the prediction stages
+  LIMIT       first N clauses only, for a quick check of a prediction stage
+  ADAPTER     for predict_ft: Hub repo id or folder (default outputs/lora/adapter)
+  FORCE_DATA  1 = rebuild the data even if it is current
+
+Kaggle Secrets (Add-ons -> Secrets), all optional:
+  GITHUB_TOKEN    only if the repo is private
+  HF_TOKEN        model downloads; needed by `train` to push checkpoints (resume)
+  WANDB_API_KEY   training curves in W&B
+  OPENAI_API_KEY  the `openai` stage
+
+Results to keep (predictions, the review sheet) are zipped into
+/kaggle/working/ledgar_outputs.zip at the end: download it and commit what you need.
 """
 import base64
 import json
@@ -39,20 +58,40 @@ BRANCH = os.environ.get("BRANCH", "main")
 WORKDIR = Path(os.environ.get("WORKDIR", "/kaggle/working/qlora-llm-finetuning-benchmark"))
 STAGES = os.environ.get("STAGES", "data,smoke").split(",")
 FORCE_DATA = os.environ.get("FORCE_DATA", "0") == "1"
+EVAL_SET = os.environ.get("EVAL_SET", "val")
+LIMIT = os.environ.get("LIMIT")
+ADAPTER = os.environ.get("ADAPTER") or str(WORKDIR / "outputs" / "lora" / "adapter")
 
-STAGE_COMMANDS = {
-    "data": [
-        # clean -> split -> format -> validate; exit code 1 (run stops) on a data error.
-        # --tokenizer on: transformers is installed here, so the token checks must run.
-        [sys.executable, "-m", "ledgar_ft.data.pipeline", "--tokenizer", "on"],
-    ],
-    "smoke": [
-        [sys.executable, "-m", "ledgar_ft.train.smoke_test"],
-    ],
-    # "train": [[sys.executable, "-m", "ledgar_ft.train.lora"]],  # once lora.py exists
-}
+PY = sys.executable
+VLLM_VENV = Path("/tmp/vllm-venv")          # vLLM pins its own torch: keep it apart
+VLLM_PY = VLLM_VENV / "bin" / "python"
+OLLAMA_URL = "http://127.0.0.1:11434"
+
+
+def stage_commands(stage: str) -> list[list[str]]:
+    m = lambda module, *args: [PY, "-m", module, *args]
+    limit = ["--limit", LIMIT] if LIMIT else []
+    return {
+        # --tokenizer on: transformers is installed here, so the token checks must run
+        "data": [m("ledgar_ft.data.pipeline", "--tokenizer", "on")],
+        "review": [m("ledgar_ft.data.review")],
+        "freeze": [m("ledgar_ft.data.freeze")],
+        "smoke": [m("ledgar_ft.train.smoke_test")],
+        "ollama": [m("ledgar_ft.eval.predict", "--backend", "ollama", "--set", EVAL_SET, *limit)],
+        "vllm": [[str(VLLM_PY), "-m", "ledgar_ft.eval.vllm_predict", "--set", EVAL_SET, *limit]],
+        "openai": [m("ledgar_ft.eval.predict", "--backend", "openai", "--set", EVAL_SET, *limit)],
+        "encoder": [m("ledgar_ft.baselines.encoder", "--sets", EVAL_SET, *limit)],
+        "train": [m("ledgar_ft.train.lora")],
+        "predict_ft": [m("ledgar_ft.eval.hf_predict", "--adapter", ADAPTER, "--set", EVAL_SET, *limit)],
+        "evaluate": [m("ledgar_ft.eval.evaluate")],
+    }[stage]
+
+
+ALL_STAGES = ["data", "review", "freeze", "smoke", "ollama", "vllm", "openai", "encoder", "train",
+              "predict_ft", "evaluate"]
+GPU_STAGES = {"smoke", "ollama", "vllm", "encoder", "train", "predict_ft"}
 # Everything the processed data depends on: a new commit touching any of these rebuilds it.
-DATA_SOURCES = ["data/raw", "src/ledgar_ft/data", "src/ledgar_ft/prompts.py",
+DATA_SOURCES = ["data/raw", "data/review", "src/ledgar_ft/data", "src/ledgar_ft/prompts.py",
                 "src/ledgar_ft/train/tokenization.py", "configs/data.yaml"]
 PROCESSED = WORKDIR / "data" / "processed"
 BUILT_FROM = PROCESSED / ".built_from"   # commit of DATA_SOURCES the data was built from
@@ -136,6 +175,68 @@ def show_gpus() -> int:
     return n
 
 
+def ollama_up() -> bool:
+    import urllib.request
+    try:
+        urllib.request.urlopen(OLLAMA_URL + "/api/version", timeout=2)
+        return True
+    except OSError:
+        return False
+
+
+def setup_ollama() -> None:
+    """Install Ollama (once per session), start the server, pull the model in eval.yaml."""
+    import yaml
+    model = yaml.safe_load((WORKDIR / "configs" / "eval.yaml").read_text())["ollama"]["model"]
+    if not shutil.which("ollama"):
+        run(["bash", "-c", "command -v zstd >/dev/null || (apt-get update -qq && "
+             "apt-get install -y -qq zstd >/dev/null); curl -fsSL https://ollama.com/install.sh | sh"])
+    if not ollama_up():
+        log_file = open("/tmp/ollama.log", "w")
+        subprocess.Popen(["ollama", "serve"], stdout=log_file, stderr=subprocess.STDOUT,
+                         env={**os.environ, "OLLAMA_KEEP_ALIVE": "30m"})
+        for _ in range(60):
+            if ollama_up():
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("ollama serve did not start; see /tmp/ollama.log")
+    run(["ollama", "pull", model])
+
+
+def setup_vllm() -> None:
+    """vLLM in its own virtualenv (first use per session takes a few minutes)."""
+    if not VLLM_PY.exists():
+        run([PY, "-m", "venv", str(VLLM_VENV)])
+        run([str(VLLM_PY), "-m", "pip", "install", "-q", "vllm", "pyyaml"])
+    run([str(VLLM_PY), "-m", "pip", "install", "-q", "-e", ".", "--no-deps"], cwd=WORKDIR)
+
+
+def check_openai() -> None:
+    if not os.environ.get("OPENAI_API_KEY"):
+        raise RuntimeError("stage openai needs the Kaggle Secret OPENAI_API_KEY")
+
+
+SETUP = {"ollama": setup_ollama, "vllm": setup_vllm, "openai": check_openai}
+
+
+def zip_outputs() -> None:
+    """Predictions, scores and the review sheet in one file to download."""
+    import zipfile
+    paths = [p for pattern in ("reports/runs/*/*.json*", "reports/results.md",
+                               "data/review/*.csv", "data/frozen.json",
+                               "data/processed/data_report.json",
+                               "data/processed/label_changes.jsonl")
+             for p in WORKDIR.glob(pattern)]
+    if not paths:
+        return
+    out = WORKDIR.parent / "ledgar_outputs.zip"
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in paths:
+            z.write(p, p.relative_to(WORKDIR))
+    print(f"{len(paths)} result files zipped to {out} (download it from the Output panel)")
+
+
 def data_commit() -> str:
     """Last commit that changed any of DATA_SOURCES."""
     out = subprocess.run(["git", "log", "-1", "--format=%h", "--", *DATA_SOURCES],
@@ -145,7 +246,7 @@ def data_commit() -> str:
 
 def data_stale() -> str | None:
     """Why the data stage must run, or None if data/processed can be reused."""
-    chat = [PROCESSED / f"{s}_chat.jsonl" for s in ("train", "val", "test")]
+    chat = [PROCESSED / f"{s}_chat.jsonl" for s in ("train", "val", "test", "official_test")]
     report = PROCESSED / "data_report.json"
     if not all(p.exists() for p in chat):
         return "data/processed is not built"
@@ -164,7 +265,7 @@ def data_stale() -> str | None:
 def main() -> None:
     start = time.time()
     token = kaggle_secret("GITHUB_TOKEN")
-    for name in ("HF_TOKEN", "WANDB_API_KEY"):
+    for name in ("HF_TOKEN", "WANDB_API_KEY", "OPENAI_API_KEY"):
         value = kaggle_secret(name)
         if value:
             os.environ[name] = value
@@ -175,8 +276,8 @@ def main() -> None:
 
     env = {**os.environ, "PYTHONUNBUFFERED": "1", "TOKENIZERS_PARALLELISM": "false"}
     for stage in [s.strip() for s in STAGES if s.strip()]:
-        if stage not in STAGE_COMMANDS:
-            raise ValueError(f"unknown stage {stage!r}; choose from {list(STAGE_COMMANDS)}")
+        if stage not in ALL_STAGES:
+            raise ValueError(f"unknown stage {stage!r}; choose from {ALL_STAGES}")
         if stage == "data":
             reason = "FORCE_DATA=1" if FORCE_DATA else data_stale()
             if reason is None:
@@ -185,16 +286,20 @@ def main() -> None:
                 continue
             log(f"stage data: rebuilding, {reason}")
         else:
-            if n_gpu == 0:
+            if stage in GPU_STAGES and n_gpu == 0:
                 raise RuntimeError(f"stage {stage!r} needs a GPU: Settings -> Accelerator -> GPU T4 x2")
-            log(f"stage {stage}")
+            log(f"stage {stage}" + (f" on {EVAL_SET}" if stage in ("ollama", "vllm", "openai",
+                                    "encoder", "predict_ft") else ""))
         t = time.time()
-        for cmd in STAGE_COMMANDS[stage]:
+        if stage in SETUP:
+            SETUP[stage]()
+        for cmd in stage_commands(stage):
             run(cmd, cwd=WORKDIR, env=env)
         if stage == "data":
             BUILT_FROM.write_text(data_commit() + "\n")
         print(f"stage {stage} done in {time.time() - t:.0f}s", flush=True)
 
+    zip_outputs()
     log(f"all done in {time.time() - start:.0f}s | repo at {WORKDIR}")
 
 

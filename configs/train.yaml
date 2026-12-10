@@ -11,6 +11,10 @@ lora:
   alpha: 128
   dropout: 0.05
   target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  # Untrained in Qwen3-8B-Base (embedding and lm_head rows ~4x smaller than ordinary
+  # tokens, identical to each other), so the model can't emit <|im_end|> and never stops.
+  # These rows are trained in embed_tokens and lm_head (see train/adapter.py).
+  trainable_tokens: ["<|im_start|>", "<|im_end|>", "<think>", "</think>"]
 
 training:
   learning_rate: 1.0e-4
@@ -18,7 +22,21 @@ training:
   gradient_accumulation_steps: 16
   warmup_ratio: 0.03
   lr_scheduler: cosine
-  epochs: 2
+  epochs: 2                     # 10,000 x 2 / 16 = 1,250 optimizer steps, ~14 h on T4 x2 (two sessions)
+  max_grad_norm: 1.0
+  seed: 42
+
+run:                            # python -m ledgar_ft.train.lora
+  output_dir: outputs/lora
+  hub_repo: null                # null: <your HF user>/ledgar-qwen3-8b-lora (private)
+  save_steps: 50                # optimizer steps between checkpoints (~35 min); each is pushed to the Hub
+  save_total_limit: 2
+  logging_steps: 5
+  eval_steps: 250               # val loss on eval_examples val clauses (~3 min each)
+  eval_examples: 200
+  sample_examples: 32           # generations on val at 50% of training and at the end
+  time_budget_hours: 11.0       # save, push and stop before Kaggle's 12 h limit; rerun resumes
+  wandb_project: ledgar-ft
 
 smoke:
   n_examples: 100

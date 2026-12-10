@@ -8,6 +8,7 @@ dependencies = [
     "datasketch>=1.6",   # MinHash near-duplicate detection
     "numpy>=1.26",
     "pyyaml>=6.0",
+    "scikit-learn>=1.4", # label-review selection (TF-IDF classifier), encoder-baseline metrics
 ]
 
 [project.optional-dependencies]
@@ -15,7 +16,7 @@ dependencies = [
 train = [
     "torch>=2.4",
     "transformers>=4.56",  # Qwen3 + the `dtype=` argument
-    "peft>=0.13",
+    "peft>=0.17",          # trainable_token_indices on an untied lm_head (tested on 0.22)
     "accelerate>=1.0",
 ]
 

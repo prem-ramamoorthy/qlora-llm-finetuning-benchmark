@@ -1,0 +1,10 @@
+# Encoder baseline: a standard sequence classifier, python -m ledgar_ft.baselines.encoder
+model: nlpaueb/legal-bert-base-uncased   # or microsoft/deberta-v3-base (slower; fp16 on T4 can overflow)
+max_length: 512               # BERT's limit; the clause is cut, there is no label list in the input
+learning_rate: 3.0e-5
+batch_size: 16
+epochs: 5                     # best epoch by val macro-F1 is kept
+warmup_ratio: 0.1
+weight_decay: 0.01
+seed: 42
+output_dir: outputs/encoder

@@ -1,0 +1,37 @@
+# Predictions on a set, saved in the shared format (id, gold, predicted, confidence):
+#   python -m ledgar_ft.eval.predict --backend ollama --set val      (local)
+#   python -m ledgar_ft.eval.predict --backend openai --set val      (needs OPENAI_API_KEY)
+#   python -m ledgar_ft.eval.vllm_predict --set val                  (Kaggle GPU)
+#   python -m ledgar_ft.eval.hf_predict --adapter <path or hub repo> --set val   (Kaggle GPU)
+# Score and compare:  python -m ledgar_ft.eval.evaluate
+sets:
+  val: data/processed/val_chat.jsonl
+  test: data/processed/test_chat.jsonl
+  official_test: data/processed/official_test_chat.jsonl
+runs_dir: reports/runs            # one folder per run: predictions.jsonl + run.json
+
+max_new_tokens: 48                # a label is at most ~10 tokens; caps a rambling free answer
+
+ollama:
+  host: http://localhost:11434
+  model: qwen3:8b                 # the instruct release (Q4_K_M, 5.2 GB), think off
+  num_ctx: 4096                   # longest prompt is ~2,000 tokens
+  timeout_s: 900
+
+openai:
+  base_url: https://api.openai.com/v1
+  model: gpt-4o
+  timeout_s: 120
+  # USD per million tokens, for the cost model. Check the current price list before quoting.
+  price_per_million: {input: 2.50, cached_input: 1.25, output: 10.00}
+
+vllm:                             # same model as qwen3:8b, but the HF fp16 weights
+  model: Qwen/Qwen3-8B
+  dtype: half                     # T4 has no bf16
+  tensor_parallel_size: 2         # T4 x2
+  max_model_len: 4096
+  gpu_memory_utilization: 0.90
+
+finetuned:                        # base + LoRA adapter, transformers generate (hf_predict)
+  base_model: Qwen/Qwen3-8B-Base
+  batch_size: 8

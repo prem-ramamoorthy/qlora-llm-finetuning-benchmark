@@ -1,16 +1,48 @@
 # Kaggle notebook
 
-Settings: **Accelerator → GPU T4 x2**, **Internet → on**. Optional Secrets: `HF_TOKEN`,
-`WANDB_API_KEY` (and `GITHUB_TOKEN` only if the repo is private).
+Settings: **Accelerator → GPU T4 x2**, **Internet → on**. Secrets (Add-ons → Secrets,
+switch each on for the notebook): `HF_TOKEN` (needed for training to push and resume),
+`WANDB_API_KEY` (training curves), `OPENAI_API_KEY` (GPT-4o stage only), `GITHUB_TOKEN`
+(only if the repo is private).
 
-One cell does everything (pull latest code → install → data prep → smoke test):
+One cell pulls the latest code, installs, rebuilds the data if needed and runs the stages:
 
 ```python
+import os
+os.environ["STAGES"] = "data,smoke"   # see the list below
+os.environ["EVAL_SET"] = "val"        # val | test | official_test (prediction stages)
+os.environ["LIMIT"] = ""              # e.g. "50" for a quick check of a prediction stage
+os.environ["ADAPTER"] = ""            # predict_ft: Hub repo id of the trained adapter
+
 !wget -q -O bootstrap.py https://raw.githubusercontent.com/prem-ramamoorthy/qlora-llm-finetuning-benchmark/main/scripts/kaggle_bootstrap.py
 %run bootstrap.py
 ```
 
-Pick stages for a run with `%env STAGES=data` (or `smoke`, or `data,smoke`) before
-`%run`. The data stage reruns by itself when the data code changed since the last build
-or the data hasn't passed validation; `%env FORCE_DATA=1` rebuilds it anyway. Loop: edit locally →
-`git push` → re-run the cell.
+| STAGES | What | Time on T4 x2 (val) |
+|---|---|---|
+| `data` | rebuild + validate the splits (skipped when current) | ~5 min |
+| `review` | write `data/review/label_review.csv` to review by hand | ~2 min |
+| `freeze` | write `data/frozen.json` after the review | seconds |
+| `smoke` | LoRA smoke test | ~5 min |
+| `ollama` | qwen3:8b baseline (installs Ollama, pulls 5 GB) | ~15-30 min |
+| `vllm` | same model in vLLM (installs vLLM in a virtualenv first) | ~15 min + install |
+| `openai` | GPT-4o baseline (~$2 for val) | ~20 min |
+| `encoder` | Legal-BERT classifier | ~20 min |
+| `train` | full LoRA run, stops after 11 h, rerun resumes | 11 h + ~3 h |
+| `predict_ft` | fine-tuned model on `EVAL_SET` | ~15 min |
+| `evaluate` | score all runs → `reports/results.md` | seconds |
+
+Day 3: `data,review` → review the sheet, commit it → `data,freeze` → commit
+`data/frozen.json`, both sign (`python -m ledgar_ft.data.freeze --sign NAME`, local) →
+`ollama,vllm,evaluate` on val.
+Day 4: `openai,encoder,evaluate` on val; `train` as a background run.
+
+Results (predictions, scores, the review sheet) are zipped to
+`/kaggle/working/ledgar_outputs.zip`: download it and commit `reports/runs/`,
+`reports/results.md` and `data/review/`. Kaggle keeps nothing between sessions.
+
+**Long runs (`train`):** use **Save Version → Save & Run All (Commit)** so the run doesn't
+depend on the browser tab. It stops itself after 11 h with a checkpoint on the Hub; commit
+again to resume. Each session uses ~11-12 of the ~30 weekly GPU hours.
+
+Loop: edit locally → `git push` → re-run the cell.

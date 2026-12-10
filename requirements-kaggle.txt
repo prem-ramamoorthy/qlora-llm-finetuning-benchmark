@@ -1,7 +1,10 @@
 # Kaggle image already ships torch and numpy; the bootstrap installs these, then
-# `pip install -e . --no-deps`.
+# `pip install -e . --no-deps`. (vLLM goes into its own virtualenv: stage vllm.)
 transformers>=4.56   # Qwen3 + the `dtype=` argument
-peft>=0.13
+peft>=0.17           # trainable_token_indices on an untied lm_head (tested on 0.22)
 accelerate>=1.0
 datasketch>=1.6      # MinHash dedup in the data stage
 pyyaml>=6.0
+scikit-learn>=1.4    # label-review selection, encoder-baseline metrics
+sentencepiece        # BERT/DeBERTa tokenizers in the encoder baseline
+wandb                # training curves (used when WANDB_API_KEY is set)

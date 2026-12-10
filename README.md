@@ -25,22 +25,30 @@ ollama create ledgar-qwen3:8b → evaluate against the baselines (step 2)
 ## Layout
 
 ```
-configs/            data.yaml, train.yaml, sweep.yaml, eval.yaml
-data/{raw,interim,processed}/    (git-ignored; processed files go to Kaggle as a Dataset)
+configs/            data.yaml, train.yaml, eval.yaml, encoder.yaml, sweep.yaml
+data/raw/           LEDGAR as downloaded (committed)
+data/review/        label_review.csv: the Day 3 label review, filled in by hand (committed)
+data/frozen.json    hashes of the frozen splits + sign-offs (committed)
+data/{interim,processed}/        generated (git-ignored; rebuilt identically from data/raw)
 src/ledgar_ft/
   prompts.py        the single prompt definition used by training AND inference
-  data/             clean.py → split.py → format.py → validate.py (pipeline.py runs all four)
+  data/             clean → split → format → validate → freeze check (pipeline.py runs all)
+                    review.py (pick clauses to review), freeze.py (freeze + sign-off)
   train/tokenization.py  Qwen3 chat template + answer-only loss mask
+  train/adapter.py  model loading, LoRA + trainable chat-token rows
   train/smoke_test.py    LoRA on 100 examples, a few steps, end to end
-  train/lora.py     full training run (16-bit base split over 2 GPUs, logs to W&B)
+  train/lora.py     full training run (16-bit base split over 2 GPUs, W&B, Hub checkpoints)
+  eval/predict.py   shared prediction format + Ollama / OpenAI runs (ollama_client, openai_client)
+  eval/vllm_predict.py, eval/hf_predict.py   vLLM baseline, fine-tuned model (Kaggle GPU)
+  eval/metrics.py, eval/evaluate.py          macro-F1 etc., comparison → reports/results.md
+  baselines/encoder.py   Legal-BERT / DeBERTa-v3 classifier baseline
   export/merge.py   adapter → merged fp16 weights
-  eval/             ollama_client.py, metrics.py, evaluate.py, report.py
 scripts/export_gguf.sh   merged → GGUF → quantize → Modelfile
 notebooks/          kaggle_finetune.ipynb (thin driver: clone, install, run src/)
 requirements-kaggle.txt  extra packages for the Kaggle image
 ollama/             generated Modelfile
 outputs/            adapters, merged weights, GGUFs (git-ignored)
-reports/            results.md + per-run predictions
+reports/            results.md + runs/<run>/{predictions.jsonl, run.json, metrics.json} (committed)
 tests/
 ```
 
@@ -105,7 +113,49 @@ bootstrap reruns the data stage when that report is missing or failed, or when a
 changed the data code. Locally (CPU) the same script runs with a small model of the same
 family: `--model Qwen/Qwen3-0.6B-Base`.
 
-### 2. Baselines (local, Ollama)
+### 1c. Label review and frozen splits (Day 3, P1)
+Sets: 10,000 train / 1,000 val / 1,500 held-out test, stratified by type, plus
+`official_test` (the LexGLUE test split, all 10,000 rows, unchanged, for comparison with
+published numbers; our held-out test is a cleaned sample of it). Leakage: `clean` drops
+val/test clauses that match train or each other exactly or at Jaccard ≥ 0.9, and
+`validate` fails the run if any are left.
+
+1. `STAGES=review` (Kaggle or local) writes `data/review/label_review.csv`: ~300-400
+   clauses of the rarest types and of the type pairs a TF-IDF classifier confuses most,
+   test and val first, with the classifier's guess as a hint.
+2. Review it by hand: `decision` = keep / fix / drop, `new_label` for fix, `note` for
+   fix and drop (that is the change log). `python -m ledgar_ft.data.review --status`
+   checks the sheet. Commit it.
+3. Rerun `data`: `split` applies the decisions to the samples (the samples themselves don't
+   move) and logs each change to `data/processed/label_changes.jsonl`.
+4. `STAGES=data,freeze` (or `python -m ledgar_ft.data.freeze`) writes `data/frozen.json`
+   (SHA-256 of every split file); commit it, then P1 and P2 each run
+   `python -m ledgar_ft.data.freeze --sign NAME` and commit (signing needs no GPU or data build). From then on the pipeline, training
+   and the encoder baseline stop if the data differs from the frozen files.
+
+The review is left to people on purpose: labels judged by an LLM would bias a benchmark
+of LLMs.
+
+### 2. Baselines (Day 3-4)
+Every run writes the shared format, one line per clause, to
+`reports/runs/<run>/predictions.jsonl`: `id, gold, predicted, confidence` (plus whether
+the free answer was a valid label, latency and tokens), and `run.json` with counts and
+hardware. `python -m ledgar_ft.eval.evaluate` scores every run against the current gold
+labels and writes `reports/results.md`.
+
+| Stage | Model | Restricting the output to the 100 labels |
+|---|---|---|
+| `ollama` | `qwen3:8b` (Q4_K_M), think off | free answer first; if it isn't a label, asked again with `format` = JSON schema `{"type": "string", "enum": labels}` |
+| `vllm` | `Qwen/Qwen3-8B` fp16, T4 x2 | a free pass (invalid count) and a guided-`choice` pass |
+| `openai` | GPT-4o | structured outputs, strict schema with a `label` enum; tokens logged per request |
+| `encoder` | Legal-BERT, 5 epochs, best by val macro-F1 | a classifier: always a label |
+| `predict_ft` | Qwen3-8B-Base + our adapter | free answer first; if invalid, a token trie that allows only a label |
+
+"Invalid without the constraint" is reported for every LLM run. Confidence is the model's
+own probability of the predicted label's tokens (raw logprobs, so the constraint does not
+inflate it); for the encoder the softmax probability.
+
+Earlier notes on the baselines:
 A base model doesn't follow instructions, so zero-shot on Qwen3-8B-Base would mostly
 measure formatting failures. Two baselines instead:
 
@@ -117,9 +167,14 @@ measure formatting failures. Two baselines instead:
 Both: temperature 0, output constrained to the label set with an Ollama JSON schema.
 Smoke-test on 50 clauses, then run the full 1,500.
 
-### 3. Fine-tune (Kaggle, T4 x2)
-Notebook cells only drive the repo: `git clone` → `pip install -r requirements-kaggle.txt`
-→ `python -m ledgar_ft.train.lora`.
+### 3. Fine-tune (Kaggle, T4 x2, Day 4)
+`STAGES=train` → `python -m ledgar_ft.train.lora`. 1,250 optimizer steps (~14 h) don't fit
+one 12 h session: checkpoints every 50 steps go to a private Hub repo
+(`<your HF user>/ledgar-qwen3-8b-lora`, `last-checkpoint/`), the run stops itself after
+11 h, and running the stage again resumes. W&B gets loss, learning rate, grad norm, peak
+memory per GPU, val loss on 200 clauses every 250 steps, and greedy answers on 32 val
+clauses at 50% and at the end (accuracy, valid-label rate, stop rate). Then
+`STAGES=predict_ft` with `ADAPTER=<that repo>` writes the val predictions.
 
 | Setting | Value |
 |---|---|
@@ -178,10 +233,12 @@ and the clause types with the biggest gaps. Adapter + GGUF on the HF Hub with a 
 - **No thinking mode, no chat habits.** The base model only continues text; LoRA teaches
   it the task and the answer format.
 - **ChatML on a base model.** We use Qwen3's chat template (it ships with the Base
-  tokenizer). The `<|im_start|>`/`<|im_end|>` embeddings got their real tuning in the
-  instruct release; LoRA on all linear layers usually learns to use them anyway. Check
-  after the first real run that generations end with `<|im_end|>`; if they don't,
-  train those two embedding rows too (PEFT `trainable_token_indices`).
+  tokenizer), but the Base model never trained its chat tokens: the `embed_tokens` and
+  `lm_head` rows of `<|im_start|>`, `<|im_end|>`, `<think>`, `</think>` have norm ~0.4–0.57
+  vs ~1.5–1.7 for ordinary tokens, and are identical to each other. LoRA alone can't make
+  the model emit `<|im_end|>` (the first Kaggle smoke run never stopped), so those four
+  rows are trained in both layers (PEFT `trainable_token_indices`, `lora.trainable_tokens`
+  in `configs/train.yaml`, set up in `train/adapter.py`).
 - **Teach it to stop.** `<|im_end|>` is in the loss for every example. Labels are built
   in `tokenization.py`, not by masking pad tokens: Qwen3 pads with `<|endoftext|>`, and
   id-based masking could hide stop tokens.

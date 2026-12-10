@@ -21,6 +21,22 @@ sample:                       # drawn from the cleaned splits, stratified by lab
 
 label_review_per_label: 5     # rows per label in data/interim/label_review.csv
 
+# The official LexGLUE LEDGAR test split, all 10,000 rows exactly as published (no dedup,
+# no label fixes), so scores compare with published results. Our held-out test is a
+# cleaned sample of it, so the two overlap by design.
+official_test: ledgar_test.jsonl    # in raw_dir; written as data/processed/official_test.jsonl
+
+review:                       # Day 3 label review: python -m ledgar_ft.data.review
+  sheet: data/review/label_review.csv   # committed; reviewers fill decision/new_label/note
+  rare_labels: 15             # the clause types with the fewest cleaned train clauses ...
+  per_rare_label: 8           # ... and this many clauses of each (test, then val, then train)
+  confused_pairs: 25          # the type pairs a TF-IDF classifier confuses most ...
+  per_pair: 8                 # ... and this many misclassified clauses per pair
+  # Decisions are applied by split.py after sampling (keep | fix -> new_label | drop),
+  # logged to data/processed/label_changes.jsonl. official_test is never changed.
+
+frozen_manifest: data/frozen.json   # python -m ledgar_ft.data.freeze; pipeline fails if the data drifts
+
 validate:                     # python -m ledgar_ft.data.validate (runs after format)
   review_threshold: 0.8       # near-duplicate pairs across sets between this and near_dup.threshold
                               # are reported as warnings; at/above near_dup.threshold they fail the run

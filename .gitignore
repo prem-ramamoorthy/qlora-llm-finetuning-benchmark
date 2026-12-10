@@ -18,6 +18,5 @@ outputs/*
 !outputs/.gitkeep
 wandb/
 
-# Per-run eval dumps (keep the summary in reports/results.md)
-reports/runs/*
-!reports/runs/.gitkeep
+# Per-run predictions (reports/runs/<run>/predictions.jsonl, run.json, metrics.json) are
+# small and are the shared format between P1 and P2: commit them.
