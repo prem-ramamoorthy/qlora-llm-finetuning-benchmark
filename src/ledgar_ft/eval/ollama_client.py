@@ -29,14 +29,23 @@ class OllamaClient:
         }
         if constrained:
             body["format"] = {"type": "string", "enum": labels}
-        req = urllib.request.Request(self.url, json.dumps(body).encode(),
-                                     {"Content-Type": "application/json"})
         t = time.time()
         for attempt in range(3):
+            req = urllib.request.Request(self.url, json.dumps(body).encode(),
+                                         {"Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
                     out = json.load(resp)
                 break
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode(errors="replace")
+                # a model without a thinking template (our fine-tuned GGUF) may refuse the
+                # `think` field even when it is false: send the request without it
+                if e.code == 400 and "think" in detail and "think" in body:
+                    del body["think"]
+                    continue
+                raise RuntimeError(f"Ollama at {self.url} refused the request "
+                                   f"({e.code}): {detail}") from e
             except (urllib.error.URLError, TimeoutError) as e:
                 if attempt == 2:
                     raise RuntimeError(f"Ollama at {self.url} failed: {e}. Is `ollama serve` "

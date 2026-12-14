@@ -9,8 +9,13 @@ adapter.py), fp16 mixed precision with fp32 adapter weights, gradient checkpoint
 Two epochs take ~14 h, more than one Kaggle session (12 h). So:
   - a checkpoint every run.save_steps optimizer steps, each pushed to the Hugging Face
     Hub (private repo, `last-checkpoint/` holds optimizer and scheduler state too);
-  - after run.time_budget_hours the run saves, pushes and stops cleanly;
-  - the next run resumes from the local checkpoint, or from the Hub one in a new session.
+  - after run.time_budget_hours, counted from SESSION_START (set by the Kaggle bootstrap
+    when the session begins) or else from now, the run saves, pushes and stops cleanly;
+  - the next run resumes from the local checkpoint, or from the Hub one in a new session;
+  - a finished run writes training_complete.json next to the final adapter, locally and at
+    the root of the Hub repo. Until then the root adapter is only the latest checkpoint
+    (the Trainer copies every save there), so training_done() looks for that file.
+W&B: one run id per configuration, so the sessions of one training run log to one curve.
 
 Logged (W&B when WANDB_API_KEY is set, and the notebook output): loss, learning rate,
 grad norm, peak memory per GPU, val loss on run.eval_examples clauses every
@@ -24,6 +29,8 @@ a train subset, without checkpoints or Hub pushes.
 """
 import argparse
 import copy
+import hashlib
+import json
 import math
 import os
 import sys
@@ -41,6 +48,8 @@ from ledgar_ft.io import read_jsonl
 from ledgar_ft.labels import load_labels
 from ledgar_ft.train.adapter import add_lora, load_model
 from ledgar_ft.train.tokenization import IGNORE_INDEX, check_template, encode
+
+DONE_FILE = "training_complete.json"
 
 
 class LoggingTrainer(Trainer):
@@ -117,8 +126,35 @@ def hub_repo(cfg_repo: str | None) -> str | None:
     return f"{whoami()['name']}/ledgar-qwen3-8b-lora"
 
 
+def training_done(output_dir, repo: str | None) -> dict | None:
+    """The completion record of a finished run (local or on the Hub), else None."""
+    local = output_dir / DONE_FILE
+    if local.exists() and (output_dir / "adapter" / "adapter_config.json").exists():
+        return json.loads(local.read_text())
+    if repo:
+        from huggingface_hub import hf_hub_download
+        try:
+            return json.loads(open(hf_hub_download(repo, DONE_FILE)).read())
+        except Exception:
+            return None
+    return None
+
+
+def session_hours_left(hours: float) -> float:
+    """hours minus the time this Kaggle session has already used (SESSION_START)."""
+    start = float(os.environ.get("SESSION_START") or time.time())
+    return hours - (time.time() - start) / 3600
+
+
+def wandb_run_id(cfg: dict, model_name: str, repo: str | None) -> str:
+    """Same id for every session of the same training run (resumes the W&B run)."""
+    key = json.dumps([model_name, repo, cfg["lora"], cfg["training"]], sort_keys=True)
+    return "lora-" + hashlib.sha1(key.encode()).hexdigest()[:12]
+
+
 def find_checkpoint(output_dir, repo: str | None) -> str | None:
-    """Latest local checkpoint-N, else the Hub repo's last-checkpoint/, else None."""
+    """Latest local checkpoint-N, else the Hub repo's last-checkpoint/, else None.
+    The Hub copy goes next to output_dir, not inside it: the Trainer uploads output_dir."""
     local = sorted(output_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
     if local:
         return str(local[-1])
@@ -130,9 +166,9 @@ def find_checkpoint(output_dir, repo: str | None) -> str | None:
             return None                      # repo not created yet: a fresh start
         if any(f.startswith("last-checkpoint/") for f in files):
             print(f"downloading {repo}/last-checkpoint to resume")
-            snapshot_download(repo, allow_patterns=["last-checkpoint/*"],
-                                     local_dir=output_dir / "from-hub")
-            return str(output_dir / "from-hub" / "last-checkpoint")
+            local = output_dir.parent / f"{output_dir.name}-from-hub"
+            snapshot_download(repo, allow_patterns=["last-checkpoint/*"], local_dir=local)
+            return str(local / "last-checkpoint")
     return None
 
 
@@ -202,6 +238,9 @@ def train(cfg: dict, *, model_name: str, output: str, limit_train: int | None = 
     use_wandb = bool(os.environ.get("WANDB_API_KEY"))
     if use_wandb:
         os.environ.setdefault("WANDB_PROJECT", run["wandb_project"])
+        if checkpoints:                      # the full run: one W&B run across sessions
+            os.environ.setdefault("WANDB_RUN_ID", wandb_run_id(cfg, model_name, repo))
+            os.environ.setdefault("WANDB_RESUME", "allow")
     print(f"{total_steps} optimizer steps of {per_step} clauses | lr {tr['learning_rate']} | "
           f"r {cfg['lora']['r']} alpha {cfg['lora']['alpha']} | epochs {tr['epochs']} | "
           f"hub: {repo or 'off'} | W&B: {'on' if use_wandb else 'off'} | "
@@ -214,8 +253,10 @@ def train(cfg: dict, *, model_name: str, output: str, limit_train: int | None = 
     model = add_lora(model, tokenizer, cfg["lora"])
     model.print_trainable_parameters()
 
-    budget = TimeBudget(time_budget_hours if time_budget_hours is not None
-                        else run["time_budget_hours"], save=checkpoints)
+    if time_budget_hours is None:
+        time_budget_hours = session_hours_left(run["time_budget_hours"])
+    print(f"time budget: {time_budget_hours:.2f} h left for training in this session")
+    budget = TimeBudget(time_budget_hours, save=checkpoints)
     callbacks = [budget]
     sampler = None
     if samples:
@@ -274,6 +315,14 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     cfg = with_overrides(cfg, args.learning_rate, args.lora_r, args.lora_alpha, args.epochs)
 
+    if not args.fresh and not args.max_steps and not args.limit_train:
+        output_dir = resolve(args.output)
+        repo = hub_repo(cfg["run"]["hub_repo"]) if not args.no_push else None
+        done = training_done(output_dir, repo)
+        if done:
+            print(f"TRAINING ALREADY DONE ({done.get('finished_at')}, {done.get('steps')} steps, "
+                  f"adapter at {done.get('adapter')}); --fresh retrains from scratch")
+            return 0
     out = train(cfg, model_name=args.model, output=args.output, limit_train=args.limit_train,
                 max_steps=args.max_steps, push=not args.no_push, fresh=args.fresh)
     trainer, repo = out["trainer"], out["repo"]
@@ -285,7 +334,16 @@ def main(argv: list[str] | None = None) -> int:
     final = out["output_dir"] / "adapter"
     trainer.save_model(str(final))
     out["tokenizer"].save_pretrained(str(final))
+    if not args.max_steps and not args.limit_train:     # a real run, not a local check
+        from datetime import datetime, timezone
+        record = {"finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                  "steps": out["steps"], "max_steps": out["max_steps"],
+                  "adapter": repo or str(final), "base_model": args.model,
+                  "lora": cfg["lora"], "training": cfg["training"],
+                  "train_metrics": out["train_metrics"]}
+        (out["output_dir"] / DONE_FILE).write_text(json.dumps(record, indent=2) + "\n")
     if repo:
+        # uploads output_dir: the final adapter at the root, training_complete.json with it
         trainer.push_to_hub(commit_message="final adapter")
     print(f"\nTRAINING DONE: adapter in {final}" + (f" and at https://huggingface.co/{repo}" if repo else ""))
     print(f"next: python -m ledgar_ft.eval.hf_predict --adapter {repo or final} --set val")

@@ -34,6 +34,10 @@ os.environ["SWEEP_ID"] = ""           # sweep: empty = new sweep; next sessions:
 | `predict_base` | Qwen3-8B-Base, no adapter, on `EVAL_SET` | ~30 min |
 | `predict_ft` | fine-tuned model on `EVAL_SET` | ~15 min |
 | `evaluate` | score all runs: macro/micro-F1 with 95% intervals, per-class F1, confusion matrix → `reports/results.md` | seconds |
+| `export` | adapter → merged fp16 (checked against the adapter) → GGUF Q4_K_M → Modelfile | ~1 h |
+| `verify` | the GGUF in Ollama on 100 val clauses vs the transformers answers | ~10 min |
+| `publish` | GGUF + Modelfile + model card + scored runs → HF Hub (private) | ~10 min |
+| `production` | all of it: `data,train,predict_ft` (val, test)`,evaluate,export,verify,publish`; rerun until it prints `PRODUCTION DONE` | 2 sessions |
 
 Day 3: `data,review` → review the sheet, commit it → `data,freeze` → commit
 `data/frozen.json`, both sign (`python -m ledgar_ft.data.freeze --sign NAME`, local) →

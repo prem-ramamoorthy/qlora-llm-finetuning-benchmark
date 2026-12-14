@@ -29,6 +29,15 @@ Stages (STAGES, comma-separated, run in the order given):
   predict_ft  fine-tuned model (base + adapter) on EVAL_SET                         GPU
   evaluate    score every run in reports/runs (macro/micro-F1 with bootstrap 95%
               intervals, per-class F1, confusion matrix) -> reports/results.md      CPU
+  export      adapter -> merged fp16 (checked) -> GGUF Q4_K_M -> Modelfile          GPU
+  verify      the GGUF in Ollama on 100 val clauses vs the transformers answers     GPU
+  publish     GGUF + Modelfile + model card + scored runs -> HF Hub (private)       CPU
+
+  production  everything, in one go: data -> train -> predict_ft on val and test ->
+              evaluate -> export -> verify -> publish. Training takes ~14 h, more than
+              one session: the first session trains until its time budget and stops;
+              run the notebook again and it resumes from the Hub checkpoint, then does
+              the rest. Every step skips what is already done. Needs HF_TOKEN.     GPU
 
 Per-run settings (environment variables):
   STAGES      default "data,smoke"
@@ -41,6 +50,8 @@ Per-run settings (environment variables):
   SWEEP_ID    for sweep: empty = create a new sweep (its id is printed and saved in
               reports/sweep/); ENTITY/PROJECT/ID = continue that sweep
   SWEEP_COUNT for sweep: at most this many trials in this session (default: as many as fit)
+  PRODUCTION_SETS  sets the production stage scores the fine-tuned model on (default
+              "val,test"; add official_test for the 10,000-clause LexGLUE test, ~2 h)
 
 Kaggle Secrets (Add-ons -> Secrets), all optional:
   GITHUB_TOKEN    only if the repo is private
@@ -72,6 +83,9 @@ LIMIT = os.environ.get("LIMIT")
 ADAPTER = os.environ.get("ADAPTER") or str(WORKDIR / "outputs" / "lora" / "adapter")
 SWEEP_ID = os.environ.get("SWEEP_ID") or "new"
 SWEEP_COUNT = os.environ.get("SWEEP_COUNT") or "99"
+PRODUCTION_SETS = [x.strip() for x in
+                   (os.environ.get("PRODUCTION_SETS") or "val,test").split(",") if x.strip()]
+SESSION_HOURS = 11.75     # Kaggle stops a session at 12 h
 # when this session started: the sweep only starts a trial that fits before Kaggle's 12 h
 os.environ.setdefault("SESSION_START", str(time.time()))
 
@@ -100,12 +114,18 @@ def stage_commands(stage: str) -> list[list[str]]:
         "predict_base": [m("ledgar_ft.eval.hf_predict", "--set", EVAL_SET, *limit)],
         "predict_ft": [m("ledgar_ft.eval.hf_predict", "--adapter", ADAPTER, "--set", EVAL_SET, *limit)],
         "evaluate": [m("ledgar_ft.eval.evaluate")],
+        "export": [m("ledgar_ft.export.merge"), m("ledgar_ft.export.gguf"),
+                   m("ledgar_ft.export.modelfile")],
+        "verify": [m("ledgar_ft.export.verify")],
+        "publish": [m("ledgar_ft.export.publish")],
     }[stage]
 
 
 ALL_STAGES = ["data", "review", "freeze", "smoke", "ollama", "vllm", "openai", "encoder", "train",
-              "sweep", "predict_base", "predict_ft", "evaluate"]
-GPU_STAGES = {"smoke", "ollama", "vllm", "encoder", "train", "sweep", "predict_base", "predict_ft"}
+              "sweep", "predict_base", "predict_ft", "evaluate", "export", "verify", "publish",
+              "production"]
+GPU_STAGES = {"smoke", "ollama", "vllm", "encoder", "train", "sweep", "predict_base", "predict_ft",
+              "export", "verify", "production"}
 # Everything the processed data depends on: a new commit touching any of these rebuilds it.
 DATA_SOURCES = ["data/raw", "data/review", "src/ledgar_ft/data", "src/ledgar_ft/prompts.py",
                 "src/ledgar_ft/train/tokenization.py", "configs/data.yaml"]
@@ -200,10 +220,8 @@ def ollama_up() -> bool:
         return False
 
 
-def setup_ollama() -> None:
-    """Install Ollama (once per session), start the server, pull the model in eval.yaml."""
-    import yaml
-    model = yaml.safe_load((WORKDIR / "configs" / "eval.yaml").read_text())["ollama"]["model"]
+def start_ollama() -> None:
+    """Install Ollama (once per session) and start the server."""
     if not shutil.which("ollama"):
         run(["bash", "-c", "command -v zstd >/dev/null || (apt-get update -qq && "
              "apt-get install -y -qq zstd >/dev/null); curl -fsSL https://ollama.com/install.sh | sh"])
@@ -217,6 +235,13 @@ def setup_ollama() -> None:
             time.sleep(1)
         else:
             raise RuntimeError("ollama serve did not start; see /tmp/ollama.log")
+
+
+def setup_ollama() -> None:
+    """Ollama up, and the baseline model in eval.yaml pulled."""
+    import yaml
+    model = yaml.safe_load((WORKDIR / "configs" / "eval.yaml").read_text())["ollama"]["model"]
+    start_ollama()
     run(["ollama", "pull", model])
 
 
@@ -238,15 +263,22 @@ def check_wandb() -> None:
         raise RuntimeError("stage sweep needs the Kaggle Secret WANDB_API_KEY")
 
 
+def check_hf() -> None:
+    if not os.environ.get("HF_TOKEN"):
+        raise RuntimeError("this stage needs the Kaggle Secret HF_TOKEN (a write token)")
+
+
 SETUP = {"ollama": setup_ollama, "vllm": setup_vllm, "openai": check_openai,
-         "sweep": check_wandb}
+         "sweep": check_wandb, "verify": start_ollama, "publish": check_hf}
 
 
 def zip_outputs() -> None:
     """Predictions, scores and the review sheet in one file to download."""
     import zipfile
     paths = [p for pattern in ("reports/runs/*/*.json*", "reports/runs/*/*.csv",
-                               "reports/results.md", "reports/sweep/*/*",
+                               "reports/results.md", "reports/model_card.md",
+                               "reports/sweep/*/*", "outputs/gguf/Modelfile",
+                               "outputs/lora/training_complete.json",
                                "data/review/*.csv", "data/frozen.json",
                                "data/processed/data_report.json",
                                "data/processed/label_changes.jsonl")
@@ -285,6 +317,86 @@ def data_stale() -> str | None:
     return None
 
 
+def run_data_stage(env: dict) -> None:
+    reason = "FORCE_DATA=1" if FORCE_DATA else data_stale()
+    if reason is None:
+        log(f"stage data: data/processed is validated and built from {data_commit()}, "
+            "skipping (FORCE_DATA=1 to rebuild)")
+        return
+    log(f"stage data: rebuilding, {reason}")
+    for cmd in stage_commands("data"):
+        run(cmd, cwd=WORKDIR, env=env)
+    BUILT_FROM.write_text(data_commit() + "\n")
+
+
+def hours_left() -> float:
+    return SESSION_HOURS - (time.time() - float(os.environ["SESSION_START"])) / 3600
+
+
+def training_finished(env: dict) -> bool:
+    code = ("import sys; from ledgar_ft.config import load_config, resolve; "
+            "from ledgar_ft.train.lora import hub_repo, training_done; "
+            "c = load_config('train')['run']; "
+            "sys.exit(0 if training_done(resolve(c['output_dir']), hub_repo(c['hub_repo'])) else 3)")
+    return subprocess.run([PY, "-c", code], cwd=WORKDIR, env=env).returncode == 0
+
+
+def production(env: dict) -> None:
+    """data -> train -> predict_ft (PRODUCTION_SETS) -> evaluate -> export -> verify -> publish.
+    Rerunnable: each step skips finished work; a step that would not fit in what is left
+    of the session is left for the next run."""
+    check_hf()
+    t0 = time.time()
+    run_data_stage(env)
+
+    log("production: train (resumes from the Hub checkpoint; skipped when already done)")
+    run(stage_commands("train")[0], cwd=WORKDIR, env=env)
+    if not training_finished(env):
+        log("PRODUCTION PAUSED: training stopped at this session's time budget; the checkpoint "
+            "is on the Hugging Face Hub. Run this notebook again (Save Version -> Save & Run "
+            "All): it resumes training, then predicts, exports and publishes.")
+        return
+
+    # (step name, command, hours it needs at most)
+    m = lambda module, *args: [PY, "-m", module, *args]
+    steps = [(f"predict_ft on {name}",
+              m("ledgar_ft.eval.hf_predict", "--adapter", ADAPTER, "--set", name),
+              2.5 if name == "official_test" else 0.6) for name in PRODUCTION_SETS]
+    steps += [("evaluate", m("ledgar_ft.eval.evaluate"), 0.1),
+              ("export: merge", m("ledgar_ft.export.merge"), 1.6),
+              ("export: gguf", m("ledgar_ft.export.gguf"), None),
+              ("export: modelfile", m("ledgar_ft.export.modelfile"), None),
+              ("verify", m("ledgar_ft.export.verify"), 0.5),
+              ("evaluate (with the GGUF run)", m("ledgar_ft.eval.evaluate"), 0.1),
+              ("publish", m("ledgar_ft.export.publish"), 0.4)]
+    gguf_done = False
+    for name, cmd, need in steps:
+        if name.startswith("export") and gguf_done:
+            continue
+        if name == "export: merge" and exported_gguf().exists() \
+                and (exported_gguf().parent / "Modelfile").exists():
+            log(f"production: {exported_gguf().name} already exported in this session, skipping")
+            gguf_done = True
+            continue
+        if need is not None and hours_left() < need:
+            log(f"PRODUCTION PAUSED before {name}: {hours_left():.1f} h left in this session, "
+                f"it needs up to {need:.1f} h. Run this notebook again to finish (training is "
+                "done and on the Hub, it will not run again).")
+            return
+        if name == "verify":
+            start_ollama()
+        log(f"production: {name}")
+        run(cmd, cwd=WORKDIR, env=env)
+    log(f"PRODUCTION DONE in {(time.time() - t0) / 3600:.1f} h: results in reports/results.md, "
+        "model card in reports/model_card.md, GGUF + Modelfile in outputs/gguf and on the Hub")
+
+
+def exported_gguf() -> Path:
+    import yaml
+    cfg = yaml.safe_load((WORKDIR / "configs" / "export.yaml").read_text())
+    return WORKDIR / cfg["gguf_dir"] / f"{cfg['gguf_name']}-{cfg['quant']}.gguf"
+
+
 def main() -> None:
     start = time.time()
     token = kaggle_secret("GITHUB_TOKEN")
@@ -301,28 +413,25 @@ def main() -> None:
     for stage in [s.strip() for s in STAGES if s.strip()]:
         if stage not in ALL_STAGES:
             raise ValueError(f"unknown stage {stage!r}; choose from {ALL_STAGES}")
-        if stage == "data":
-            reason = "FORCE_DATA=1" if FORCE_DATA else data_stale()
-            if reason is None:
-                log(f"stage data: data/processed is validated and built from {data_commit()}, "
-                    "skipping (FORCE_DATA=1 to rebuild)")
-                continue
-            log(f"stage data: rebuilding, {reason}")
-        else:
-            if stage in GPU_STAGES and n_gpu == 0:
-                raise RuntimeError(f"stage {stage!r} needs a GPU: Settings -> Accelerator -> GPU T4 x2")
-            log(f"stage {stage}" + (f" on {EVAL_SET}" if stage in ("ollama", "vllm", "openai",
-                                    "encoder", "predict_base", "predict_ft") else ""))
+        if stage in GPU_STAGES and n_gpu == 0:
+            raise RuntimeError(f"stage {stage!r} needs a GPU: Settings -> Accelerator -> GPU T4 x2")
         t = time.time()
-        if stage in SETUP:
-            SETUP[stage]()
-        for cmd in stage_commands(stage):
-            run(cmd, cwd=WORKDIR, env=env)
-        if stage == "data":
-            BUILT_FROM.write_text(data_commit() + "\n")
+        try:
+            if stage == "data":
+                run_data_stage(env)
+            elif stage == "production":
+                production(env)
+            else:
+                log(f"stage {stage}" + (f" on {EVAL_SET}" if stage in (
+                    "ollama", "vllm", "openai", "encoder", "predict_base", "predict_ft") else ""))
+                if stage in SETUP:
+                    SETUP[stage]()
+                for cmd in stage_commands(stage):
+                    run(cmd, cwd=WORKDIR, env=env)
+        finally:
+            zip_outputs()              # keep what finished, even when a later step fails
         print(f"stage {stage} done in {time.time() - t:.0f}s", flush=True)
 
-    zip_outputs()
     log(f"all done in {time.time() - start:.0f}s | repo at {WORKDIR}")
 
 

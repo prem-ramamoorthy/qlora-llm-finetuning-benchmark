@@ -25,7 +25,7 @@ ollama create ledgar-qwen3:8b → evaluate against the baselines (step 2)
 ## Layout
 
 ```
-configs/            data.yaml, train.yaml, eval.yaml, encoder.yaml, sweep.yaml
+configs/            data.yaml, train.yaml, eval.yaml, encoder.yaml, sweep.yaml, export.yaml
 data/raw/           LEDGAR as downloaded (committed)
 data/review/        label_review.csv: the Day 3 label review, filled in by hand (committed)
 data/frozen.json    hashes of the frozen splits + sign-offs (committed)
@@ -42,8 +42,10 @@ src/ledgar_ft/
   eval/vllm_predict.py, eval/hf_predict.py   vLLM baseline, fine-tuned model (Kaggle GPU)
   eval/metrics.py, eval/evaluate.py          macro-F1 etc., comparison → reports/results.md
   baselines/encoder.py   Legal-BERT / DeBERTa-v3 classifier baseline
-  export/merge.py   adapter → merged fp16 weights
-scripts/export_gguf.sh   merged → GGUF → quantize → Modelfile
+  eval/report.py    model card from the scored runs
+  export/           merge.py (adapter → merged fp16, checked), gguf.py (llama.cpp → Q4_K_M),
+                    modelfile.py, verify.py (GGUF in Ollama), publish.py (HF Hub)
+scripts/export_gguf.sh   merge → GGUF → Modelfile in one command
 notebooks/          kaggle_finetune.ipynb (thin driver: clone, install, run src/)
 requirements-kaggle.txt  extra packages for the Kaggle image
 ollama/             generated Modelfile
@@ -221,6 +223,14 @@ trials by score. Then train the best combination on all 10,000 clauses with
 in `configs/train.yaml`).
 
 ### 4. Export (Kaggle, then local)
+`STAGES=export,verify,publish` (or all of steps 1-6 at once: `STAGES=production`, see
+`readmekaggle.md`). `export/merge.py` merges the adapter and checks that 16 val clauses get
+the same answers before and after; `export/gguf.py` builds llama.cpp (pinned tag in
+`configs/export.yaml`), converts and quantizes; `export/modelfile.py` writes the Modelfile;
+`export/verify.py` runs the GGUF in Ollama on 100 val clauses (prompt token count equal to
+training, ≥95% valid free answers, ≥90% same answers as fp16); `export/publish.py` uploads
+GGUF, Modelfile, model card (`eval/report.py`) and the scored runs to
+`<your HF user>/ledgar-qwen3-8b-gguf`.
 On Kaggle: merge the adapter into the fp16 base (exact, since training used the same fp16
 weights), convert to GGUF with llama.cpp, quantize to Q4_K_M (~5 GB). Locally: download
 the GGUF, generate the Modelfile, `ollama create ledgar-qwen3:8b`. The Modelfile's

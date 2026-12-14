@@ -133,8 +133,10 @@ def resolve_adapter(adapter: str, subfolder: str | None,
     /kaggle/working starts empty, so outputs/lora/adapter only exists if `train` finished in
     this same session. Then fall back to, in order:
       1. the newest checkpoint-N next to it (a run that stopped on its time budget here);
-      2. the Hub repo the training run pushed to: the final adapter at its root, else
-         last-checkpoint/ (an unfinished run).
+      2. the Hub repo the training run pushed to: the final adapter at its root when the
+         run finished (training_complete.json is there), else last-checkpoint/. The root
+         holds the latest checkpoint's adapter during training too, so without the
+         completion file it is not a final result.
     hub_repo: the training repo; None means look it up (needs HF_TOKEN)."""
     if not is_local_path(adapter):
         return adapter, subfolder                    # Hub repo id: PEFT checks it itself
@@ -160,7 +162,8 @@ def resolve_adapter(adapter: str, subfolder: str | None,
         except Exception as e:                       # repo missing, no access, offline
             files = set()
             print(f"could not list Hub repo {hub_repo}: {type(e).__name__}: {e}")
-        if "adapter_config.json" in files:
+        from ledgar_ft.train.lora import DONE_FILE
+        if "adapter_config.json" in files and DONE_FILE in files:
             print(f"no adapter in {folder}; using the final adapter from the Hub: {hub_repo}")
             return hub_repo, None
         if "last-checkpoint/adapter_config.json" in files:
@@ -201,10 +204,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.adapter:                     # before loading 16 GB of weights, so it fails fast
         args.adapter, args.subfolder = resolve_adapter(args.adapter, args.subfolder)
     records, labels = load_set(args.set, args.limit)
-    tokenizer = AutoTokenizer.from_pretrained(args.base)
-    model = load_model(args.base, tcfg)
-    if args.adapter:
-        model = PeftModel.from_pretrained(model, args.adapter, subfolder=args.subfolder)
     kind = "lora" if args.adapter else "base"
     name = args.name or (f"hf-{slug(args.base)}-{kind}-{args.set}"
                          + (f"-first{args.limit}" if args.limit else ""))
@@ -214,6 +213,13 @@ def main(argv: list[str] | None = None) -> int:
                      "set": args.set, "mode": args.mode, "batch_size": args.batch_size})
     todo = run.todo(records)
     print(f"{name}: {len(records)} clauses, {len(records) - len(todo)} already done")
+    if not todo:
+        print_summary(run.finish())
+        return 0
+    tokenizer = AutoTokenizer.from_pretrained(args.base)
+    model = load_model(args.base, tcfg)
+    if args.adapter:
+        model = PeftModel.from_pretrained(model, args.adapter, subfolder=args.subfolder)
     t0, chunk = time.time(), 200
     for start in range(0, len(todo), chunk):          # write as it goes, so a cut resumes
         part = todo[start:start + chunk]

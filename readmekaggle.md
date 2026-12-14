@@ -15,7 +15,34 @@ what is on `main`.
   - `OPENAI_API_KEY`: only for the `openai` stage
   - `GITHUB_TOKEN`: only if the repo is private
 
-## The cell
+## Production: the whole pipeline in one cell
+
+Train, score, export and publish the fine-tuned model. Nothing to edit:
+
+```python
+# ===== LEDGAR fine-tuning: production run (Kaggle, GPU T4 x2, Internet on) =====
+# Secrets (Add-ons -> Secrets, switched on for this notebook): HF_TOKEN (write), WANDB_API_KEY (optional)
+import os
+os.environ["STAGES"] = "production"
+!wget -q -O bootstrap.py https://raw.githubusercontent.com/prem-ramamoorthy/qlora-llm-finetuning-benchmark/main/scripts/kaggle_bootstrap.py
+%run bootstrap.py
+```
+
+Run it with **Save Version -> Save & Run All (Commit)**, twice:
+
+1. Session 1 (~11 h): data, then training until the session's time budget. The
+   checkpoint is pushed to `<your HF user>/ledgar-qwen3-8b-lora`. Ends with
+   `PRODUCTION PAUSED`.
+2. Session 2 (~5 h): training resumes from the Hub and finishes, then the fine-tuned model
+   is scored on val and test, merged, converted to GGUF Q4_K_M, checked in Ollama, and
+   published to `<your HF user>/ledgar-qwen3-8b-gguf` (private). Ends with
+   `PRODUCTION DONE`.
+
+If a session ends with `PRODUCTION PAUSED`, run it again: finished steps are skipped.
+Results: `reports/results.md` and `reports/model_card.md` in `ledgar_outputs.zip`, and the
+Hub repo (GGUF, Modelfile, model card, every scored run).
+
+## The cell for single stages
 
 ```python
 # ===== LEDGAR fine-tuning: Kaggle runner =====

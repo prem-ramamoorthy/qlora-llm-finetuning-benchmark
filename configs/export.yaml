@@ -1,0 +1,36 @@
+# Export of the fine-tuned model (Kaggle, after training):
+#   python -m ledgar_ft.export.merge      adapter -> merged fp16 weights (checked against the adapter)
+#   python -m ledgar_ft.export.gguf       merged -> GGUF -> quantized (llama.cpp)
+#   python -m ledgar_ft.export.modelfile  Ollama Modelfile next to the GGUF
+#   python -m ledgar_ft.export.verify     the GGUF in Ollama vs the transformers predictions
+#   python -m ledgar_ft.export.publish    GGUF + Modelfile + model card -> Hugging Face Hub
+# The Kaggle `production` stage runs them all in this order.
+
+adapter: outputs/lora/adapter   # or a Hub repo id; a missing folder falls back like hf_predict
+                                # (newest local checkpoint, then the training Hub repo)
+
+# Merged fp16 weights (~16.4 GB) and the f16 GGUF (~16.4 GB) only exist during the export.
+# They go outside /kaggle/working (20 GB output limit) and are deleted as soon as the next
+# file is written. If the disk is too small for both at once, the conversion writes Q8_0
+# instead of f16 and quantizes from that (a little less exact, still Q4_K_M at the end).
+work_dir: /tmp/ledgar-export
+gguf_dir: outputs/gguf          # kept: the quantized GGUF and the Modelfile
+gguf_name: ledgar-qwen3-8b      # -> outputs/gguf/ledgar-qwen3-8b-Q4_K_M.gguf
+quant: Q4_K_M                   # same quantization as the qwen3:8b baseline (fair comparison)
+llama_cpp:
+  repo: https://github.com/ggml-org/llama.cpp
+  ref: b13269                   # release tag, pinned so the converter does not change under us
+  dir: /tmp/llama.cpp
+
+merge_check_examples: 16        # val clauses answered before and after the merge; must agree
+drop_base_cache: true           # after merging, delete the downloaded base model (frees ~16 GB)
+
+ollama:
+  model: ledgar-qwen3:8b        # name for `ollama create`
+  num_ctx: 4096                 # longest prompt is ~2,000 tokens
+  num_predict: 48               # = eval.yaml max_new_tokens
+  verify_examples: 100          # val clauses run through the GGUF in Ollama (Kaggle GPU)
+  min_valid: 0.95               # share of free answers that must be a label
+  min_agreement: 0.90           # share of answers equal to the transformers (fp16) answer
+
+hub_repo: null                  # null: <your HF user>/ledgar-qwen3-8b-gguf (private)
