@@ -25,6 +25,28 @@ def token_role() -> tuple[str, str]:
     return info["name"], role
 
 
+def describe_token() -> str:
+    """Which token this is (its name on the HF settings page, its last 4 characters) and,
+    for a fine-grained token, what it may do on which account."""
+    import os
+
+    from huggingface_hub import whoami
+    info = whoami()
+    tok = (info.get("auth") or {}).get("accessToken", {})
+    secret = os.environ.get("HF_TOKEN", "")
+    lines = [f"token in use: name '{tok.get('displayName', '?')}', ends in ...{secret[-4:]}, "
+             f"type '{tok.get('role', '?')}', account {info['name']}"]
+    for scope in (tok.get("fineGrained") or {}).get("scoped", []):
+        entity = scope.get("entity", {})
+        lines.append(f"  {entity.get('type', '?')} {entity.get('name', '?')}: "
+                     + (", ".join(scope.get("permissions", [])) or "no permissions"))
+    if tok.get("role") == "fineGrained":
+        lines.append("  needs on your user account: repo.write (write access to contents/"
+                     "settings of all repos under your personal namespace), which also "
+                     "allows creating repos")
+    return "\n".join(lines)
+
+
 def ensure_writable(repo: str) -> None:
     """Create repo (private) if missing; exit with instructions if the token can't."""
     from huggingface_hub import HfApi
@@ -35,12 +57,13 @@ def ensure_writable(repo: str) -> None:
         status = getattr(e.response, "status_code", None)
         if status in (401, 403):
             try:
-                user, role = token_role()
-                who = f"The HF_TOKEN of {user} is a '{role}' token"
+                who = describe_token()
             except Exception:
-                who = "The HF_TOKEN"
-            sys.exit(f"HUB STOPPED: {who} and cannot create or write {repo} "
-                     f"({status}).\n{TOKEN_HELP}")
+                who = "(could not read the token details)"
+            sys.exit(f"HUB STOPPED: HF_TOKEN cannot create or write {repo} ({status}).\n"
+                     f"{who}\n{TOKEN_HELP}\nIf you already made a Write token: the token "
+                     "above is not it (compare the name and last 4 characters on "
+                     "https://huggingface.co/settings/tokens).")
         raise
 
 
@@ -56,8 +79,7 @@ def main() -> int:
     import os
     if not os.environ.get("HF_TOKEN"):
         sys.exit("HUB STOPPED: no HF_TOKEN. " + TOKEN_HELP)
-    user, role = token_role()
-    print(f"HF token of {user}: {role}")
+    print(describe_token())
     for repo in repos():
         ensure_writable(repo)
         print(f"  can write {repo} (private)")

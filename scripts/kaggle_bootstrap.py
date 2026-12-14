@@ -158,13 +158,17 @@ def run(cmd: list[str], cwd: Path | None = None, env: dict | None = None,
 
 
 def kaggle_secret(name: str) -> str | None:
-    if os.environ.get(name):
-        return os.environ[name]
+    """The Kaggle Secret first, fetched fresh on every run: an edited secret takes effect
+    when the cell is rerun (os.environ still holds the value from the previous run in this
+    kernel). The environment variable only when there is no Kaggle secret (local runs)."""
     try:
         from kaggle_secrets import UserSecretsClient
-        return UserSecretsClient().get_secret(name)
+        value = UserSecretsClient().get_secret(name)
+        if value:
+            return value.strip()
     except Exception:
-        return None  # not on Kaggle, or the secret isn't attached to this notebook
+        pass  # not on Kaggle, or the secret isn't attached to this notebook
+    return os.environ.get(name) or None
 
 
 def sync_repo(token: str | None) -> None:
