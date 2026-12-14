@@ -229,6 +229,9 @@ def train(cfg: dict, *, model_name: str, output: str, limit_train: int | None = 
     per_step = tr["per_device_batch_size"] * tr["gradient_accumulation_steps"]
     total_steps = max_steps or math.ceil(len(train_ds) / per_step) * tr["epochs"]
     repo = hub_repo(run["hub_repo"]) if push and checkpoints else None
+    if repo:                       # fail now, not after loading 16 GB of weights
+        from ledgar_ft.hub import ensure_writable
+        ensure_writable(repo)
     if push and checkpoints and not repo:
         print("WARNING: no HF_TOKEN, so checkpoints stay on this machine only: a run cut off "
               "by the Kaggle session limit cannot resume in a new session")

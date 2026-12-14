@@ -42,8 +42,9 @@ def main(argv: list[str] | None = None) -> int:
             sys.exit(f"PUBLISH STOPPED: {p} is missing (run the export first)")
     repo = default_repo(args.repo)
     adapter_repo = adapter_hub_repo(load_config("train")["run"]["hub_repo"])
+    from ledgar_ft.hub import ensure_writable
+    ensure_writable(repo)
     api = HfApi()
-    api.create_repo(repo, private=True, exist_ok=True)
 
     card = resolve("reports/model_card.md")
     card.parent.mkdir(parents=True, exist_ok=True)

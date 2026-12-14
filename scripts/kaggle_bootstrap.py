@@ -268,8 +268,14 @@ def check_hf() -> None:
         raise RuntimeError("this stage needs the Kaggle Secret HF_TOKEN (a write token)")
 
 
+def check_hub_write() -> None:
+    check_hf()
+    run([PY, "-m", "ledgar_ft.hub"], cwd=WORKDIR)
+
+
 SETUP = {"ollama": setup_ollama, "vllm": setup_vllm, "openai": check_openai,
-         "sweep": check_wandb, "verify": start_ollama, "publish": check_hf}
+         "sweep": check_wandb, "verify": start_ollama, "publish": check_hub_write,
+         "train": lambda: check_hub_write() if os.environ.get("HF_TOKEN") else None}
 
 
 def zip_outputs() -> None:
@@ -347,6 +353,8 @@ def production(env: dict) -> None:
     of the session is left for the next run."""
     check_hf()
     t0 = time.time()
+    log("production: Hugging Face token check (can it create and write the model repos?)")
+    run([PY, "-m", "ledgar_ft.hub"], cwd=WORKDIR, env=env)
     run_data_stage(env)
 
     log("production: train (resumes from the Hub checkpoint; skipped when already done)")
