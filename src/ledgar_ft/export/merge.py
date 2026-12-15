@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     from peft import PeftModel
     from transformers import AutoTokenizer
 
-    from ledgar_ft.train.adapter import load_model
+    from ledgar_ft.train.adapter import add_fp16_guards, load_model, nonfinite_params
 
     cfg, tcfg, ecfg = load_config("export"), load_config("train"), load_config("eval")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -82,6 +82,12 @@ def main(argv: list[str] | None = None) -> int:
     tokenizer = AutoTokenizer.from_pretrained(args.base)
     model = load_model(args.base, tcfg)
     model = PeftModel.from_pretrained(model, adapter, subfolder=subfolder)
+    if torch.cuda.is_available():
+        add_fp16_guards(model)
+    bad = nonfinite_params(model, trainable_only=False)
+    if bad:
+        sys.exit(f"MERGE STOPPED: the adapter holds NaN/inf weights ({bad[0]}): it comes "
+                 "from a diverged training run")
     model.eval()
     print(f"adapter {adapter}{'/' + subfolder if subfolder else ''} loaded on {args.base}")
 

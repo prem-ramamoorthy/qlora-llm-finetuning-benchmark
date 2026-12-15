@@ -186,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     from peft import PeftModel
     from transformers import AutoTokenizer
 
-    from ledgar_ft.train.adapter import load_model
+    from ledgar_ft.train.adapter import add_fp16_guards, load_model, nonfinite_params
 
     ecfg, tcfg = load_config("eval"), load_config("train")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -220,6 +220,12 @@ def main(argv: list[str] | None = None) -> int:
     model = load_model(args.base, tcfg)
     if args.adapter:
         model = PeftModel.from_pretrained(model, args.adapter, subfolder=args.subfolder)
+        if torch.cuda.is_available():
+            add_fp16_guards(model)          # the LoRA wrappers are new modules
+        bad = nonfinite_params(model, trainable_only=False)
+        if bad:
+            sys.exit(f"PREDICTION STOPPED: the adapter holds NaN/inf weights ({bad[0]}, "
+                     f"{len(bad)} tensors): it comes from a diverged training run")
     t0, chunk = time.time(), 200
     for start in range(0, len(todo), chunk):          # write as it goes, so a cut resumes
         part = todo[start:start + chunk]

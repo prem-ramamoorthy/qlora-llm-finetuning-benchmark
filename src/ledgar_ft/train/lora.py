@@ -17,6 +17,12 @@ Two epochs take ~14 h, more than one Kaggle session (12 h). So:
     (the Trainer copies every save there), so training_done() looks for that file.
 W&B: one run id per configuration, so the sessions of one training run log to one curve.
 
+NaN protection (fp16 on T4): activations are clamped to fp16's range (adapter.py); before
+training, the loss of the longest clauses must be finite; an optimizer step whose
+gradients are not finite is skipped (on top of the fp16 loss scaler); after every step
+NanGuard stops the run, before anything is saved, if an adapter weight is NaN/inf or if
+too many steps in a row were skipped; a checkpoint with NaN weights is never resumed.
+
 Logged (W&B when WANDB_API_KEY is set, and the notebook output): loss, learning rate,
 grad norm, peak memory per GPU, val loss on run.eval_examples clauses every
 run.eval_steps, and at 50% and at the end greedy answers on run.sample_examples val
@@ -35,6 +41,8 @@ import math
 import os
 import sys
 import time
+import types
+from pathlib import Path
 
 import torch
 from transformers import (AutoTokenizer, DataCollatorForSeq2Seq, Trainer, TrainerCallback,
@@ -46,20 +54,100 @@ from ledgar_ft.data.validate import report_problem
 from ledgar_ft.eval.predict import extract_label
 from ledgar_ft.io import read_jsonl
 from ledgar_ft.labels import load_labels
-from ledgar_ft.train.adapter import add_lora, load_model
+from ledgar_ft.train.adapter import add_lora, input_device, load_model, nonfinite_params
 from ledgar_ft.train.tokenization import IGNORE_INDEX, check_template, encode
 
 DONE_FILE = "training_complete.json"
 
 
 class LoggingTrainer(Trainer):
-    """Adds the peak memory of each GPU to every training log line."""
+    """Adds the peak memory of each GPU to every training log line, and never lets the
+    optimizer apply non-finite gradients."""
+
+    nonfinite_skips = 0
+    last_step_skipped = False
+
+    def create_optimizer(self, *args, **kwargs):
+        return guard_optimizer(super().create_optimizer(*args, **kwargs), self)
 
     def log(self, logs: dict, *args, **kwargs) -> None:
         if torch.cuda.is_available() and "loss" in logs:
             for i in range(torch.cuda.device_count()):
                 logs[f"gpu{i}_peak_gb"] = round(torch.cuda.max_memory_allocated(i) / 2**30, 2)
         super().log(logs, *args, **kwargs)
+
+
+def guard_optimizer(opt, owner):
+    """Make opt.step() a no-op when any gradient is NaN/inf; sets owner.last_step_skipped
+    and counts owner.nonfinite_skips. Stays a bound method, which LR schedulers require."""
+    if getattr(opt, "_finite_guard", False):
+        return opt
+    inner = opt.step
+
+    def guarded_step(self_opt, *a, **kw):
+        by_device: dict = {}
+        for g in self_opt.param_groups:
+            for p in g["params"]:
+                if p.grad is not None:
+                    by_device.setdefault(p.grad.device, []).append(torch.isfinite(p.grad).all())
+        finite = all(bool(torch.stack(v).all()) for v in by_device.values())
+        owner.last_step_skipped = not finite
+        if not finite:
+            owner.nonfinite_skips += 1
+            return None
+        return inner(*a, **kw)
+
+    opt.step = types.MethodType(guarded_step, opt)
+    opt._finite_guard = True
+    return opt
+
+
+class NanGuard(TrainerCallback):
+    """Stop the run, before the step is saved, when the adapter weights are no longer
+    finite or when no update has been applied for max_skipped steps in a row (the
+    gradients are inf/NaN on every step: fp16 overflow). The fp16 loss scaler skips a few
+    steps at the start while it finds its scale; that is normal."""
+
+    def __init__(self, max_skipped: int = 30):
+        self.max_skipped, self.in_a_row, self.trainer = max_skipped, 0, None
+
+    def on_step_end(self, args, state, control, model=None, optimizer=None, **kwargs):
+        skipped = bool(getattr(optimizer, "step_was_skipped", False)) or \
+            bool(self.trainer and self.trainer.last_step_skipped)
+        self.in_a_row = self.in_a_row + 1 if skipped else 0
+        bad = nonfinite_params(model)
+        if bad:
+            raise RuntimeError(
+                f"TRAINING STOPPED at step {state.global_step}: {len(bad)} adapter tensors "
+                f"hold NaN/inf (e.g. {bad[0]}). Nothing from this step was saved.")
+        if self.in_a_row >= self.max_skipped:
+            raise RuntimeError(
+                f"TRAINING STOPPED at step {state.global_step}: the last {self.in_a_row} "
+                "optimizer steps were all skipped because the gradients were inf/NaN, so "
+                "the model is not learning (fp16 overflow). Lower training.learning_rate "
+                "or max_seq_length in configs/train.yaml.")
+
+
+def check_forward(model, dataset: list[dict], n: int = 6) -> None:
+    """Loss of the n longest examples must be finite before an 11 h run starts."""
+    if not torch.cuda.is_available():
+        return
+    longest = sorted(dataset, key=lambda e: -len(e["input_ids"]))[:n]
+    dev = input_device(model)
+    was_training = model.training
+    model.eval()
+    losses = []
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
+        for e in longest:
+            out = model(input_ids=torch.tensor([e["input_ids"]], device=dev),
+                        labels=torch.tensor([e["labels"]], device=dev))
+            losses.append(float(out.loss))
+    model.train(was_training)
+    print("forward check, longest clauses: loss " + " ".join(f"{x:.2f}" for x in losses),
+          flush=True)
+    if not all(math.isfinite(x) for x in losses):
+        sys.exit("TRAINING STOPPED: the fp16 forward pass gives a NaN/inf loss on the "
+                 "longest clauses even with the overflow guards; nothing was trained.")
 
 
 class TimeBudget(TrainerCallback):
@@ -152,7 +240,26 @@ def wandb_run_id(cfg: dict, model_name: str, repo: str | None) -> str:
     return "lora-" + hashlib.sha1(key.encode()).hexdigest()[:12]
 
 
+def checkpoint_finite(path) -> bool:
+    """False if the checkpoint's adapter weights hold NaN/inf (a diverged run)."""
+    f = Path(path) / "adapter_model.safetensors"
+    if not f.exists():
+        return True
+    from safetensors.torch import load_file
+    return all(bool(torch.isfinite(t).all()) for t in load_file(str(f)).values())
+
+
 def find_checkpoint(output_dir, repo: str | None) -> str | None:
+    """A checkpoint to resume from, or None. Never one with NaN weights."""
+    path = _find_checkpoint(output_dir, repo)
+    if path and not checkpoint_finite(path):
+        print(f"WARNING: checkpoint {path} has NaN/inf adapter weights (a diverged run): "
+              "ignoring it and starting fresh; the next checkpoints replace it on the Hub")
+        return None
+    return path
+
+
+def _find_checkpoint(output_dir, repo: str | None) -> str | None:
     """Latest local checkpoint-N, else the Hub repo's last-checkpoint/, else None.
     The Hub copy goes next to output_dir, not inside it: the Trainer uploads output_dir."""
     local = sorted(output_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
@@ -255,12 +362,14 @@ def train(cfg: dict, *, model_name: str, output: str, limit_train: int | None = 
     model.enable_input_require_grads()
     model = add_lora(model, tokenizer, cfg["lora"])
     model.print_trainable_parameters()
+    check_forward(model, train_ds)
 
     if time_budget_hours is None:
         time_budget_hours = session_hours_left(run["time_budget_hours"])
     print(f"time budget: {time_budget_hours:.2f} h left for training in this session")
     budget = TimeBudget(time_budget_hours, save=checkpoints)
-    callbacks = [budget]
+    nan_guard = NanGuard()
+    callbacks = [budget, nan_guard]
     sampler = None
     if samples:
         sampler = SampleOutputs(tokenizer, val_records[: run["sample_examples"]], labels)
@@ -275,6 +384,7 @@ def train(cfg: dict, *, model_name: str, output: str, limit_train: int | None = 
         warmup_steps=max(1, round(tr["warmup_ratio"] * total_steps)),
         max_grad_norm=tr["max_grad_norm"], fp16=on_gpu,
         logging_steps=run["logging_steps"], logging_first_step=True,
+        logging_nan_inf_filter=False,      # show a NaN loss as nan, not as 0
         eval_strategy="steps" if periodic_eval else "no", eval_steps=run["eval_steps"],
         prediction_loss_only=True,
         save_strategy="steps" if checkpoints else "no", save_steps=run["save_steps"],
@@ -293,6 +403,7 @@ def train(cfg: dict, *, model_name: str, output: str, limit_train: int | None = 
                                              label_pad_token_id=IGNORE_INDEX),
         callbacks=callbacks,
     )
+    nan_guard.trainer = trainer
     if sampler:
         sampler.trainer = trainer
     result = trainer.train(resume_from_checkpoint=checkpoint)
