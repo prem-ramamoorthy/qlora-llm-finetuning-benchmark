@@ -1,298 +1,221 @@
-# Fine-tuning Qwen3-8B to label contract clauses
+# Fine-tuning Qwen3-8B to classify contract clauses
 
-16-bit **LoRA** fine-tune of **Qwen3-8B-Base** (the pretrained model, before any chat or
-instruction tuning) on **LEDGAR** (contract clause types). Training
-runs on **Kaggle T4 x2**, with the model split across both GPUs. The code is written here,
-pushed to GitHub and pulled into the Kaggle notebook. The fine-tuned model is served
-locally with **Ollama**.
+[![License: MIT](https://img.shields.io/badge/code-MIT-blue.svg)](LICENSE)
+[![Model: GGUF](https://img.shields.io/badge/🤗%20model-GGUF%20Q4__K__M-yellow)](https://huggingface.co/pkrprem6380/ledgar-qwen3-8b-gguf)
+[![Adapter: LoRA](https://img.shields.io/badge/🤗%20adapter-LoRA-yellow)](https://huggingface.co/pkrprem6380/ledgar-qwen3-8b-lora)
 
-The question: how close does a fine-tuned 8B model get to a frontier model on a narrow,
-high-traffic task, and what does the remaining gap cost?
+A 16-bit LoRA fine-tune of **Qwen3-8B-Base** that labels a contract clause with one of the
+100 clause types in **LEDGAR** (*Governing Laws*, *Indemnifications*, *Confidentiality*,
+…). The model was trained on free Kaggle GPUs (2 × T4), benchmarked against three baselines
+on a cleaned, leakage-free test set, and exported to a 5 GB GGUF that runs locally in
+Ollama.
 
-Headline metric: **macro-F1** on a fixed held-out set of 1,500 clauses (each clause type
-scored separately, then averaged, so rare types count as much as common ones).
+The question behind the project: **how far does fine-tuning get an 8B open model on a
+narrow, high-volume task, compared with prompting the same-size model or training a
+classic legal classifier?**
 
-## How the pieces fit
+## Results
 
-```
-local (this repo)                 GitHub                Kaggle notebook (T4 x2)
-write code, prep data  ── push ──> repo ── git clone ──> 16-bit LoRA → merge → GGUF
-                                                              │
-local Ollama  <── download Q4_K_M GGUF / pull from HF Hub ────┘
-ollama create ledgar-qwen3:8b → evaluate against the baselines (step 2)
-```
+1,500 held-out test clauses. None of them were used for training or model selection.
 
-## Layout
+| Model | macro-F1 [95% CI] | accuracy | answers not a label* |
+|---|---:|---:|---:|
+| **Qwen3-8B-Base + LoRA (this project)** | **0.744** [0.712–0.758] | **80.3%** | 0.2% |
+| Legal-BERT classifier, trained on the same 10,000 clauses | 0.675 [0.650–0.692] | 77.7% | n/a |
+| Qwen3-8B instruct (`qwen3:8b`), zero-shot, no fine-tuning | 0.486 [0.455–0.502] | 59.9% | 4.1% |
+| Qwen3-8B-Base without the adapter | 0.114 [0.097–0.126] | 15.5% | 99.3% |
 
-```
-configs/            data.yaml, train.yaml, eval.yaml, encoder.yaml, sweep.yaml, export.yaml
-data/raw/           LEDGAR as downloaded (committed)
-data/review/        label_review.csv: the Day 3 label review, filled in by hand (committed)
-data/frozen.json    hashes of the frozen splits + sign-offs (committed)
-data/{interim,processed}/        generated (git-ignored; rebuilt identically from data/raw)
-src/ledgar_ft/
-  prompts.py        the single prompt definition used by training AND inference
-  data/             clean → split → format → validate → freeze check (pipeline.py runs all)
-                    review.py (pick clauses to review), freeze.py (freeze + sign-off)
-  train/tokenization.py  Qwen3 chat template + answer-only loss mask
-  train/adapter.py  model loading, LoRA + trainable chat-token rows
-  train/smoke_test.py    LoRA on 100 examples, a few steps, end to end
-  train/lora.py     full training run (16-bit base split over 2 GPUs, W&B, Hub checkpoints)
-  eval/predict.py   shared prediction format + Ollama / OpenAI runs (ollama_client, openai_client)
-  eval/vllm_predict.py, eval/hf_predict.py   vLLM baseline, fine-tuned model (Kaggle GPU)
-  eval/metrics.py, eval/evaluate.py          macro-F1 etc., comparison → reports/results.md
-  baselines/encoder.py   Legal-BERT / DeBERTa-v3 classifier baseline
-  eval/report.py    model card from the scored runs
-  export/           merge.py (adapter → merged fp16, checked), gguf.py (llama.cpp → Q4_K_M),
-                    modelfile.py, verify.py (GGUF in Ollama), publish.py (HF Hub)
-scripts/export_gguf.sh   merge → GGUF → Modelfile in one command
-notebooks/          kaggle_finetune.ipynb (thin driver: clone, install, run src/)
-requirements-kaggle.txt  extra packages for the Kaggle image
-ollama/             generated Modelfile
-outputs/            adapters, merged weights, GGUFs (git-ignored)
-reports/            results.md + runs/<run>/{predictions.jsonl, run.json, metrics.json} (committed)
-tests/
-```
+<sub>Macro-F1 scores each clause type separately and averages them, so the rare types count
+as much as the common ones. Intervals come from 1,000 bootstrap resamples of the test
+set. \*The share of free answers that weren't one of the 100 labels. Those clauses are
+decoded a second time under a constraint that only allows a valid label, and the second
+answer is the one scored.</sub>
 
-## Step by step
+**What the numbers show**
 
-### 0. Setup
-- Local: Python env (uv), `ollama serve`, `ollama pull qwen3:8b`.
-- GitHub: push this repo (if private, add a GitHub token as a Kaggle Secret).
-- Kaggle: notebook with **GPU T4 x2**, **Internet on**, and Secrets `HF_TOKEN`,
-  `WANDB_API_KEY`.
+- **Fine-tuning beats prompting by 26 points of macro-F1.** The same-size instruct model,
+  given the full list of labels, reaches 0.486. The untrained base model almost never
+  answers with a bare label (99.3% invalid), so the adapter taught it both the task and
+  the answer format.
+- **The biggest gain over Legal-BERT is on rare clause types.** Over all 100 types the
+  fine-tuned model leads by 7 points. On the 15 types with fewer than 50 training
+  examples, its average F1 is **0.51** against Legal-BERT's **0.26**. It gets at least one
+  test clause right in 98 of the 100 types; Legal-BERT does in 89.
 
-### 1. Data (local)
+  | clause types, by training examples | count | fine-tuned | Legal-BERT | `qwen3:8b` zero-shot |
+  |---|---:|---:|---:|---:|
+  | rare (20–49) | 15 | **0.508** | 0.257 | 0.264 |
+  | mid (50–149) | 67 | **0.765** | 0.723 | 0.484 |
+  | common (150–451) | 18 | **0.864** | 0.841 | 0.678 |
+
+  Rare types have only 2–13 test clauses each, so single per-type scores are noisy. The
+  fine-tuned model is ahead on 11 of the 15 and behind on 4.
+- **Legal-BERT is still the cheap option.** It has 110M parameters, takes 0.02 s per clause
+  on a T4 and reaches 97% of the fine-tuned model's accuracy. The 8B model costs
+  **0.2 s per clause** as a GGUF in Ollama (0.7 s in fp16 with transformers) and wins on
+  macro-F1, which is where the rare types count.
+- **The errors that remain are mostly the labels' fault.** The fine-tuned model, Legal-BERT
+  and `qwen3:8b` share their top mistakes: *Tax Withholdings* vs *Withholdings* and
+  *Defined Terms* vs *Definitions*. The fine-tuned model's other frequent ones are
+  *Applicable Laws* vs *Governing Laws* and *Successors* vs *Binding Effects*. LEDGAR labels
+  come from the section headings of SEC filings, and these pairs are used
+  interchangeably.
+
+Every number above comes from [`reports/results.md`](reports/results.md) and the
+per-run predictions, per-class F1 and confusion matrices in
+[`reports/runs/`](reports/runs).
+
+## Use the model
+
+The published GGUF runs in Ollama on a laptop CPU or GPU (5 GB):
+
 ```bash
-uv sync
-uv run python -m ledgar_ft.data.pipeline   # all four steps below; or `make data`
-```
-or step by step:
-```bash
-uv run python -m ledgar_ft.data.clean      # → data/interim/ + dedup_stats.json
-uv run python -m ledgar_ft.data.split      # → data/processed/{train,val,test}.jsonl
-uv run python -m ledgar_ft.data.format     # → data/processed/{train,val,test}_chat.jsonl
-uv run python -m ledgar_ft.data.validate   # → data/processed/data_report.json, exit 1 on error
-```
-When new raw data arrives, drop it in `data/raw/` and rerun the pipeline: nothing is checked
-by hand. A malformed raw row stops `clean` with its file and line number; a problem in the
-processed data stops `validate`.
-1. **clean**: exact duplicates (hash of normalized text; copies that disagree on the
-   label are all dropped), near-duplicates (MinHash LSH, word 5-grams, Jaccard ≥ 0.9,
-   one kept per group), val/test clauses that match the raw train split, and val clauses
-   that match a test clause (test is frozen, so the copy leaves val). The LSH index is built
-   0.1 below the threshold so pairs just above it aren't missed; every candidate is checked
-   against 0.9. Counts per step go to `data/interim/dedup_stats.json`; label disagreements to
-   `label_conflicts.jsonl`; a 5-per-label spot-check sheet to `label_review.csv`.
-2. **split**: 10,000 train / 1,000 val / 1,500 test, stratified by label with a per-label
-   floor so rare types are present. Freeze the test set.
-3. **format**: chat JSONL (system = instruction + all 100 labels, user = clause,
-   assistant = label only), built with `prompts.py`. Examples are ~510 tokens median,
-   ~1,010 at p99, so `max_seq_length` is 1024 (only the clause is ever cut).
-4. **validate**: re-checks everything the later stages rely on and fails the run on an
-   error: fields and labels, chat records equal to what `prompts.py` builds, Qwen control
-   text inside a clause, exact or near (Jaccard ≥ 0.9) duplicates within or across sets,
-   and, when `transformers` is installed, the chat template, label tokenization, and that
-   every row fits `max_seq_length` with its answer intact. Warnings (pipeline goes on):
-   similar clauses across sets at Jaccard 0.8–0.9, labels missing or under their floor,
-   odd characters, very short clauses, too many truncated rows. Everything, including
-   similar clauses whose labels disagree, goes to `data/processed/data_report.json`.
+huggingface-cli download pkrprem6380/ledgar-qwen3-8b-gguf \
+    ledgar-qwen3-8b-Q4_K_M.gguf Modelfile --local-dir ledgar
+cd ledgar && ollama create ledgar-qwen3:8b -f Modelfile
 
-`data/raw/` is committed, so Kaggle rebuilds `data/processed/` itself (same seed, same output).
+ollama run ledgar-qwen3:8b "Clause:
+This Agreement shall be governed by the laws of the State of New York."
+# Governing Laws
+```
 
-### 1b. Smoke test (Kaggle first, before any real run)
-One notebook cell pulls the latest code from GitHub, installs, rebuilds the data from
-`data/raw/` and runs the smoke test (see `notebooks/README.md`):
+The Modelfile carries the training prompt (the instruction and all 100 labels), so a
+request only needs the clause. The quantized model gives the same answer as the fp16 model
+on 99 of 100 validation clauses. To use the adapter with transformers and PEFT instead, see
+the [adapter card](https://huggingface.co/pkrprem6380/ledgar-qwen3-8b-lora).
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[LEDGAR<br/>80k clauses] --> B[clean<br/>dedup + leakage removal]
+    B --> C[split<br/>10k / 1k / 1.5k]
+    C --> D[chat format<br/>one prompt for all]
+    D --> E[16-bit LoRA<br/>Kaggle 2×T4, ~14 h]
+    E --> F[score<br/>val + test]
+    E --> G[merge → GGUF Q4_K_M<br/>verify in Ollama]
+    G --> H[Hugging Face Hub]
+    C --> I[baselines<br/>Legal-BERT · qwen3:8b · base]
+    I --> F
+```
+
+**Data.** LEDGAR from LexGLUE: 60,000 train, 10,000 validation and 10,000 test clauses.
+The cleaning step drops:
+
+- exact duplicates (2,073 in train) and copies that disagree on the label;
+- near-duplicates (MinHash on word 5-grams, Jaccard ≥ 0.9; 1,600 in train);
+- every validation and test clause that matches a training clause exactly or nearly
+  (821 in validation, 829 in test);
+- validation clauses that match a test clause.
+
+From what is left, a stratified sample with a minimum count per type gives 10,000 train,
+1,000 validation and 1,500 test clauses, with all 100 types in train and test. A
+validation step fails the run if any leakage, malformed record or over-length example
+gets through.
+
+**Training.** One process holds the fp16 base model split over both T4s; no quantization.
+
+| | |
+|---|---|
+| Base | `Qwen/Qwen3-8B-Base` (the pretrained model, before chat tuning) |
+| LoRA | r 64, alpha 128, dropout 0.05, all linear layers: 175M trainable parameters (2.1%) |
+| Optimizer | AdamW, learning rate 1e-4, cosine schedule, 3% warmup, gradient clipping at 1.0 |
+| Batch | 16 clauses per step (1 × 16 gradient accumulation), 1,250 steps = 2 epochs |
+| Precision | fp16 compute, fp32 adapter weights, gradient checkpointing |
+| Loss | the answer tokens and `<|im_end|>` only |
+| Hardware | Kaggle 2 × T4, ~14 h over two 12-hour sessions (resumed from a Hub checkpoint) |
+
+**Problems solved along the way.** The full story is in
+[`docs/engineering-notes.md`](docs/engineering-notes.md).
+
+- **The base model couldn't stop.** Qwen3-8B-Base ships the chat tokens but never trained
+  them. Their embedding rows are about a third of the normal size and identical to each
+  other, so LoRA alone never learned to emit `<|im_end|>`. The fix trains those four
+  token rows directly (PEFT `trainable_token_indices`).
+- **fp16 on a T4.** Qwen was trained in bf16, which the T4 doesn't support. Activations
+  are clamped to fp16's range at 289 points in the network. Steps with non-finite
+  gradients are skipped, and a guard stops the run before it saves a NaN checkpoint.
+- **12-hour sessions.** A checkpoint is pushed to the Hub every 50 steps. The run stops
+  itself before Kaggle's limit and resumes in the next session.
+- **Fair comparison.** All the LLMs get the same prompt, greedy decoding and the same
+  fallback to a label-only constraint. The invalid rate before the constraint is
+  reported for each.
+- **Export checks.** After merging, the merged model must answer 16 validation clauses
+  exactly like the adapter. The GGUF in Ollama must give valid labels for at least 95% of
+  100 validation clauses and match the fp16 answers on at least 90%. It scored 100% and
+  99%.
+
+## Reproduce
+
+Everything that needs a GPU runs from a single Kaggle notebook cell; see
+[`docs/kaggle.md`](docs/kaggle.md). In short:
+
 ```python
+import os
+os.environ["STAGES"] = "production"        # data → train → score → export → verify → publish
 !wget -q -O bootstrap.py https://raw.githubusercontent.com/prem-ramamoorthy/qlora-llm-finetuning-benchmark/main/scripts/kaggle_bootstrap.py
 %run bootstrap.py
 ```
-LoRA on 100 examples for 20 steps with the real model on both GPUs: checks the template,
-the loss mask, finite loss, that optimizer steps were applied and the adapter changed,
-generation and adapter saving. It runs only on data that passed `validate`
-(`data/processed/data_report.json` says ok and is newer than the chat files). The
-bootstrap reruns the data stage when that report is missing or failed, or when a commit
-changed the data code. Locally (CPU) the same script runs with a small model of the same
-family: `--model Qwen/Qwen3-0.6B-Base`.
 
-### 1c. Label review and frozen splits (Day 3, P1)
-Sets: 10,000 train / 1,000 val / 1,500 held-out test, stratified by type, plus
-`official_test` (the LexGLUE test split, all 10,000 rows, unchanged, for comparison with
-published numbers; our held-out test is a cleaned sample of it). Leakage: `clean` drops
-val/test clauses that match train or each other exactly or at Jaccard ≥ 0.9, and
-`validate` fails the run if any are left.
+Run it twice (training takes longer than one session). Then run the baselines:
+`STAGES="data,predict_base,encoder,ollama,evaluate"` with `EVAL_SET="test"` (~2 h).
 
-1. `STAGES=review` (Kaggle or local) writes `data/review/label_review.csv`: ~300-400
-   clauses of the rarest types and of the type pairs a TF-IDF classifier confuses most,
-   test and val first, with the classifier's guess as a hint.
-2. Review it by hand: `decision` = keep / fix / drop, `new_label` for fix, `note` for
-   fix and drop (that is the change log). `python -m ledgar_ft.data.review --status`
-   checks the sheet. Commit it.
-3. Rerun `data`: `split` applies the decisions to the samples (the samples themselves don't
-   move) and logs each change to `data/processed/label_changes.jsonl`.
-4. `STAGES=data,freeze` (or `python -m ledgar_ft.data.freeze`) writes `data/frozen.json`
-   (SHA-256 of every split file); commit it, then P1 and P2 each run
-   `python -m ledgar_ft.data.freeze --sign NAME` and commit (signing needs no GPU or data build). From then on the pipeline, training
-   and the encoder baseline stop if the data differs from the frozen files.
+Locally, with no GPU needed:
 
-The review is left to people on purpose: labels judged by an LLM would bias a benchmark
-of LLMs.
+```bash
+uv sync
+uv run python -m ledgar_ft.data.pipeline   # rebuild the exact splits from data/raw
+uv run python -m ledgar_ft.eval.evaluate   # re-score every run in reports/runs
+uv run --with pytest pytest -q tests/      # 72 tests
+```
 
-### 2. Baselines (Day 3-4)
-Every run writes the shared format, one line per clause, to
-`reports/runs/<run>/predictions.jsonl`: `id, gold, predicted, confidence` (plus whether
-the free answer was a valid label, latency and tokens), and `run.json` with counts and
-hardware. `python -m ledgar_ft.eval.evaluate` scores every run against the current gold
-labels and writes `reports/results.md`.
+## Repository layout
 
-| Stage | Model | Restricting the output to the 100 labels |
-|---|---|---|
-| `ollama` | `qwen3:8b` (Q4_K_M), think off | free answer first; if it isn't a label, asked again with `format` = JSON schema `{"type": "string", "enum": labels}` |
-| `vllm` | `Qwen/Qwen3-8B` fp16, T4 x2 | a free pass (invalid count) and a guided-`choice` pass |
-| `openai` | GPT-4o | structured outputs, strict schema with a `label` enum; tokens logged per request |
-| `encoder` | Legal-BERT, 5 epochs, best by val macro-F1 | a classifier: always a label |
-| `predict_base` | Qwen3-8B-Base, no adapter (the model we fine-tune) | same prompt and decoding as `predict_ft`; nearly every free answer is invalid, so its score is what the label trie gets out of it |
-| `predict_ft` | Qwen3-8B-Base + our adapter | free answer first; if invalid, a token trie that allows only a label |
+```
+configs/          all settings: data, train, eval, encoder, sweep, export
+data/raw/         LEDGAR as downloaded (the splits are rebuilt from it, same seed, same output)
+src/ledgar_ft/
+  prompts.py      the one prompt used for training and inference
+  data/           clean → split → format → validate (+ label review, freeze)
+  train/          chat template and loss mask, LoRA setup, fp16 guards, training, sweep
+  eval/           prediction runners (transformers, Ollama, vLLM, OpenAI), metrics, reports
+  baselines/      Legal-BERT classifier
+  export/         merge, GGUF conversion, Modelfile, Ollama check, Hub publishing
+scripts/          Kaggle bootstrap, data download, GGUF export
+reports/          results.md, model_card.md, runs/<run>/ (predictions, metrics, per-class F1)
+docs/             Kaggle guide, engineering notes
+tests/
+```
 
-"Invalid without the constraint" is reported for every LLM run. Confidence is the model's
-own probability of the predicted label's tokens (raw logprobs, so the constraint does not
-inflate it); for the encoder the softmax probability.
+## Limitations
 
-Earlier notes on the baselines:
-A base model doesn't follow instructions, so zero-shot on Qwen3-8B-Base would mostly
-measure formatting failures. Two baselines instead:
+- **One dataset, one domain.** English clauses from SEC filings. Other contract styles,
+  jurisdictions and languages are untested.
+- **Noisy gold labels.** The near-synonym pairs above put a ceiling on every model. A
+  manual label review is implemented (`review` / `freeze` stages) but was not done for this
+  run, so the test labels are LEDGAR's own.
+- **Not tuned.** The hyperparameters are reasonable defaults. A W&B sweep is implemented
+  but wasn't run (it needs about 23 GPU hours).
+- **Fewer baselines than planned.** GPT-4o and vLLM runners exist but weren't run, to keep
+  the project free. The 10,000-clause official LexGLUE test split (for comparison with
+  published numbers) wasn't run either. Expect lower scores than published LexGLUE results:
+  this model saw 10,000 of the 56,000 cleaned training clauses, and near-duplicates of
+  training clauses were removed from the test set.
+- **The name.** The repository is called *qlora*, but the published model is a 16-bit
+  LoRA. The base weights stay in fp16 and nothing is quantized until the GGUF export.
+- **Not legal advice.** Use it to sort and search clauses, not to decide what a contract
+  means.
 
-1. **Off-the-shelf alternative:** `qwen3:8b` (the instruct release), zero-shot with the
-   label list in the prompt, `think: false`. This is what you'd use without fine-tuning.
-2. **Untuned starting point (optional):** Qwen3-8B-Base, few-shot (a handful of labelled
-   clauses in the prompt), from a GGUF you convert yourself with llama.cpp.
+## Acknowledgements and license
 
-Both: temperature 0, output constrained to the label set with an Ollama JSON schema.
-Smoke-test on 50 clauses, then run the full 1,500.
+- **LEDGAR:** Tuggener et al., *LEDGAR: A Large-Scale Multi-label Corpus for Text
+  Classification of Legal Provisions in Contracts*, LREC 2020.
+- **LexGLUE:** Chalkidis et al., *LexGLUE: A Benchmark Dataset for Legal Language
+  Understanding in English*, ACL 2022. See the dataset's terms before redistributing it.
+- **Models:** [Qwen3](https://huggingface.co/Qwen/Qwen3-8B-Base) by the Qwen team
+  (Apache-2.0) and [Legal-BERT](https://huggingface.co/nlpaueb/legal-bert-base-uncased)
+  by Chalkidis et al. (2020).
+- **Tools:** Transformers, PEFT, llama.cpp and Ollama.
 
-### 3. Fine-tune (Kaggle, T4 x2, Day 4)
-`STAGES=train` → `python -m ledgar_ft.train.lora`. 1,250 optimizer steps (~14 h) don't fit
-one 12 h session: checkpoints every 50 steps go to a private Hub repo
-(`<your HF user>/ledgar-qwen3-8b-lora`, `last-checkpoint/`), the run stops itself after
-11 h, and running the stage again resumes. W&B gets loss, learning rate, grad norm, peak
-memory per GPU, val loss on 200 clauses every 250 steps, and greedy answers on 32 val
-clauses at 50% and at the end (accuracy, valid-label rate, stop rate). Then
-`STAGES=predict_ft` with `ADAPTER=<that repo>` writes the val predictions.
-
-| Setting | Value |
-|---|---|
-| Base | `Qwen/Qwen3-8B-Base`, `torch_dtype=float16` (no quantization) |
-| Placement | `device_map="auto"`, `max_memory={0: "13GiB", 1: "13GiB"}` (one process) |
-| LoRA | rank 64, alpha 128, dropout 0.05, all linear layers; adapter weights in fp32 |
-| Precision | `fp16=True` (T4 has no bf16) |
-| Memory | gradient checkpointing, batch 1–2, gradient accumulation 8–16 |
-| Loss | answer tokens + `<|im_end|>` only; Qwen3 ChatML template, `enable_thinking=False` |
-| Selection | best run by **val** macro-F1, never test |
-
-Push the adapter to the HF Hub at every checkpoint (Kaggle storage does not survive the
-session). `hub_always_push` is on, so a save made while the previous upload is still
-running (e.g. the time-budget save a new session resumes from) is pushed too.
-
-### 3b. Scoring (Day 5, P1)
-`STAGES=evaluate` (`python -m ledgar_ft.eval.evaluate`) scores every run in
-`reports/runs/`: macro-F1, micro-F1 and accuracy, each with a bootstrap 95% interval (the
-set resampled 1,000 times, seed 42, `bootstrap` in `configs/eval.yaml`), and the invalid
-rate, latency, tokens and cost as before. Per run it also writes `per_class.csv`
-(support, precision, recall, F1 per label) and `confusion.csv` (gold x predicted, plus an
-`(invalid)` column); `reports/results.md` lists the 10 most confused pairs of each run.
-Micro-F1 equals accuracy unless a run has invalid answers (they lower recall only).
-Day 5 comparison on val: `STAGES=predict_base,predict_ft,openai,evaluate` with `EVAL_SET=val`
-and `ADAPTER=<first run's Hub repo>`.
-
-### 3c. Sweep (Day 5, P2)
-`STAGES=sweep` (`python -m ledgar_ft.train.sweep agent`) runs a W&B sweep over learning
-rate {1e-4, 2e-4, 3e-4}, LoRA rank {8, 16, 32} and epochs {1, 2, 3}, alpha = 2 x rank,
-16-bit as above. 8 of the 27 combinations (`configs/sweep.yaml`: a Latin square, so every
-value is tried 2-3 times and every learning-rate/rank pair once, minus one 3-epoch trial)
-keep it to ~21 h of training plus ~2 h of scoring: two Kaggle sessions. Each trial trains
-on 2,000 train clauses (no checkpoints), then is scored on the same 300 val clauses:
-`sweep/val_macro_f1` is what the sweep maximizes; micro-F1, accuracy, invalid rate, val
-loss and seconds per step are logged too, and written to `reports/sweep/<sweep id>/`.
-
-The stage starts a trial only if it fits before Kaggle's 12 h limit (estimated at
-40 s/step until a trial has finished, then measured), and stops otherwise. The first
-session creates the sweep and prints its id; set `SWEEP_ID` to it in the next sessions
-until all 8 are done. `python -m ledgar_ft.train.sweep status --sweep-id <id>` lists the
-trials by score. Then train the best combination on all 10,000 clauses with
-`STAGES=train` (set `lora.r`, `lora.alpha`, `training.learning_rate`, `training.epochs`
-in `configs/train.yaml`).
-
-### 4. Export (Kaggle, then local)
-`STAGES=export,verify,publish` (or all of steps 1-6 at once: `STAGES=production`, see
-`readmekaggle.md`). `export/merge.py` merges the adapter and checks that 16 val clauses get
-the same answers before and after; `export/gguf.py` builds llama.cpp (pinned tag in
-`configs/export.yaml`), converts and quantizes; `export/modelfile.py` writes the Modelfile;
-`export/verify.py` runs the GGUF in Ollama on 100 val clauses (prompt token count equal to
-training, ≥95% valid free answers, ≥90% same answers as fp16); `export/publish.py` uploads
-GGUF, Modelfile, model card (`eval/report.py`) and the scored runs to
-`<your HF user>/ledgar-qwen3-8b-gguf`.
-On Kaggle: merge the adapter into the fp16 base (exact, since training used the same fp16
-weights), convert to GGUF with llama.cpp, quantize to Q4_K_M (~5 GB). Locally: download
-the GGUF, generate the Modelfile, `ollama create ledgar-qwen3:8b`. The Modelfile's
-`TEMPLATE` must render the same ChatML text as training, including the empty
-`<think>\n\n</think>\n\n` after the assistant header, with `PARAMETER stop "<|im_end|>"`.
-
-### 5. Evaluate (local, Ollama)
-Same 1,500 clauses, same client settings, base vs fine-tuned. Optional GPT-4o run as the
-upper bound.
-
-### 6. Report and publish
-`reports/results.md`: macro-F1, median/p95 latency, tokens/s, cost per 1,000 requests,
-and the clause types with the biggest gaps. Adapter + GGUF on the HF Hub with a model card.
-
-### 7. Next
-- Per-class error analysis: if the loss sits in a few look-alike types, add data for them.
-- Route low-confidence predictions to the frontier model.
-
-## Kaggle constraints (16-bit on T4 x2)
-
-- **One process, not DDP.** The fp16 model is ~16.4 GB, so it can't be copied to each
-  GPU. Run plain `python`, not `accelerate launch` / `torchrun`; `device_map="auto"` puts
-  half the layers on each GPU. Only one GPU computes at a time, so expect it to be slower
-  than single-GPU QLoRA.
-- **Tight memory.** ~8 GB of weights per GPU leaves ~7 GB for activations, adapter and
-  optimizer. Start at batch 1 and a short `max_seq_length`, then grow.
-- **fp16 overflow.** Qwen was trained in bf16; in fp16 the loss can turn to NaN. Watch the
-  first ~100 steps. Fixes: lower the learning rate, keep the adapter in fp32, or fall back
-  to 4-bit QLoRA (same code path, one config switch).
-- **12 h per session, ~30 GPU h per week.** Measure speed on 50 steps first. Checkpoint
-  every few hundred steps and push to the Hub so a cut-off run can resume. Tune rank and
-  learning rate on a 2k subset, then do one or two full runs.
-- **Disk.** The merged fp16 model (~16 GB) plus the f16 GGUF (~16 GB) won't fit the
-  `/kaggle/working` output limit. Write intermediates to a temporary folder and save only
-  the adapter and the Q4_K_M GGUF.
-- **Pin versions** in `requirements-kaggle.txt` (`transformers>=4.56` for Qwen3 and `dtype=`); install
-  only what the Kaggle image lacks.
-
-## Base-model specifics (Qwen3-8B-Base)
-
-- **No thinking mode, no chat habits.** The base model only continues text; LoRA teaches
-  it the task and the answer format.
-- **ChatML on a base model.** We use Qwen3's chat template (it ships with the Base
-  tokenizer), but the Base model never trained its chat tokens: the `embed_tokens` and
-  `lm_head` rows of `<|im_start|>`, `<|im_end|>`, `<think>`, `</think>` have norm ~0.4–0.57
-  vs ~1.5–1.7 for ordinary tokens, and are identical to each other. LoRA alone can't make
-  the model emit `<|im_end|>` (the first Kaggle smoke run never stopped), so those four
-  rows are trained in both layers (PEFT `trainable_token_indices`, `lora.trainable_tokens`
-  in `configs/train.yaml`, set up in `train/adapter.py`).
-- **Teach it to stop.** `<|im_end|>` is in the loss for every example. Labels are built
-  in `tokenization.py`, not by masking pad tokens: Qwen3 pads with `<|endoftext|>`, and
-  id-based masking could hide stop tokens.
-- **Expect a slower start.** The base model needs a few hundred steps to lock onto the
-  format; judge runs on val macro-F1 after that, not on early loss.
-
-## Gotchas
-
-- **Same prompt everywhere.** Change wording only in `prompts.py`; the Ollama Modelfile
-  template and the eval client must render the exact training format.
-- **Fair comparison.** Base and fine-tuned at the same quantization (Q4_K_M), same test
-  set, same constrained decoding.
-- **Local speed.** This laptop (AMD RX 6500M 4 GB, 14 GB RAM) runs the 8B model mostly on
-  CPU, so the base run with its 100-label prompt will be slow. If that blocks you, run the
-  test-set eval on Kaggle too and keep Ollama for serving. Report latencies with the
-  hardware they ran on.
+Code: [MIT](LICENSE). The published model weights follow the base model's Apache-2.0
+license.

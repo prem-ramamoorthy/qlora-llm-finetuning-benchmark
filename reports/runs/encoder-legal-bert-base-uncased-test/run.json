@@ -1,0 +1,27 @@
+{
+  "backend": "encoder",
+  "model": "nlpaueb/legal-bert-base-uncased",
+  "set": "test",
+  "mode": "classifier",
+  "best_val_macro_f1": 0.6831751654592014,
+  "max_length": 512,
+  "run": "encoder-legal-bert-base-uncased-test",
+  "throughput_per_s": 57.0,
+  "finished": "2026-12-20T19:42:11+00:00",
+  "hardware": {
+    "platform": "Linux-6.18.55+-x86_64-with-glibc2.39",
+    "cpu": "x86_64",
+    "cpus": 4,
+    "gpus": [
+      "Tesla T4",
+      "Tesla T4"
+    ]
+  },
+  "n": 1500,
+  "correct": 1165,
+  "invalid_without_constraint": 0,
+  "run_free": 0,
+  "constraint_used": 0,
+  "invalid_final": 0,
+  "wall_s_this_session": 0.0
+}

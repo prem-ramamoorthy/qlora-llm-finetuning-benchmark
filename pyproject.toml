@@ -1,7 +1,8 @@
 [project]
 name = "ledgar-ft"
 version = "0.1.0"
-description = "16-bit LoRA fine-tune of Qwen3-8B-Base for LEDGAR contract-clause classification"
+description = "16-bit LoRA fine-tune of Qwen3-8B-Base for LEDGAR contract-clause classification, benchmarked against Legal-BERT and zero-shot baselines"
+license = { text = "MIT" }
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

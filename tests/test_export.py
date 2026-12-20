@@ -63,3 +63,44 @@ def test_results_table_puts_finetuned_first():
     rows = results_table(runs).splitlines()[2:]
     assert "**hf-qwen3-8b-base-lora-val**" in rows[0] and rows[0].endswith("| – |")
     assert "0.700 [0.680–0.720]" in rows[1]
+
+
+def test_publish_cards_only_needs_no_gguf_and_can_make_repos_public(monkeypatch, tmp_path):
+    """--cards-only refreshes both cards and the results without a local GGUF; --public
+    flips both repos. Nothing reaches the Hub: HfApi is a fake."""
+    import huggingface_hub
+
+    import ledgar_ft.hub
+    import ledgar_ft.train.lora
+    from ledgar_ft.export import publish
+
+    calls = []
+
+    class FakeApi:
+        def file_exists(self, repo, path):
+            return True
+
+        def upload_file(self, path_or_fileobj, path_in_repo, repo_id, **kw):
+            calls.append(("file", repo_id, path_in_repo))
+
+        def upload_folder(self, folder_path, path_in_repo, repo_id, **kw):
+            calls.append(("folder", repo_id, path_in_repo))
+
+        def update_repo_settings(self, repo, private):
+            calls.append(("private", repo, private))
+
+    real_resolve = publish.resolve
+    monkeypatch.setattr(publish, "resolve", lambda p: tmp_path / "card.md"
+                        if "model_card" in str(p) else real_resolve(p))
+    monkeypatch.setattr(huggingface_hub, "HfApi", FakeApi)
+    monkeypatch.setattr(ledgar_ft.hub, "ensure_writable", lambda repo: None)
+    monkeypatch.setattr(ledgar_ft.train.lora, "hub_repo", lambda cfg: "u/ledgar-qwen3-8b-lora")
+    monkeypatch.setenv("HF_TOKEN", "hf_fake")
+
+    assert publish.main(["--repo", "u/gguf", "--cards-only", "--public"]) == 0
+    assert ("file", "u/gguf", "README.md") in calls
+    assert ("file", "u/ledgar-qwen3-8b-lora", "README.md") in calls
+    assert not any(c[0] == "file" and c[2].endswith(".gguf") for c in calls)
+    assert ("private", "u/gguf", False) in calls
+    assert ("private", "u/ledgar-qwen3-8b-lora", False) in calls
+    assert "u/ledgar-qwen3-8b-lora" in (tmp_path / "card.md").read_text()

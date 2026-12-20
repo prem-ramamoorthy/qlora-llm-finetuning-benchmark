@@ -20,3 +20,6 @@ wandb/
 
 # Per-run predictions (reports/runs/<run>/predictions.jsonl, run.json, metrics.json) are
 # small and are the shared format between P1 and P2: commit them.
+
+# Local scratch: Kaggle logs pasted for debugging
+/output

@@ -3,8 +3,9 @@
     python -m ledgar_ft.eval.report [--out reports/model_card.md]
 
 Reads reports/runs/*/metrics.json (written by `python -m ledgar_ft.eval.evaluate`) and
-the training settings in configs/train.yaml. The card lists every scored run, the
-fine-tuned ones first, so the Hub page shows the numbers next to their baselines.
+the training settings in configs/train.yaml. The card opens with the test-set comparison
+against the baselines, then lists every scored run, the fine-tuned ones first.
+adapter_card() is the shorter card for the LoRA adapter repo.
 """
 import argparse
 import json
@@ -24,6 +25,42 @@ def scored_runs() -> list[dict]:
         except json.JSONDecodeError:
             continue
     return out
+
+
+GITHUB = "https://github.com/prem-ramamoorthy/qlora-llm-finetuning-benchmark"
+
+# Readable names for the comparison table, by run-name prefix (first match wins)
+DISPLAY = [
+    ("hf-qwen3-8b-base-lora", "**Qwen3-8B-Base + this LoRA (fine-tuned)**"),
+    ("ollama-ledgar-qwen3-8b", "**this GGUF (Q4_K_M) in Ollama**"),
+    ("encoder-legal-bert", "Legal-BERT classifier, trained on the same 10,000 clauses"),
+    ("ollama-qwen3-8b", "Qwen3-8B instruct (`qwen3:8b`), zero-shot, no fine-tuning"),
+    ("vllm-qwen3-8b", "Qwen3-8B instruct (vLLM), zero-shot, no fine-tuning"),
+    ("openai-gpt-4o", "GPT-4o, zero-shot"),
+    ("hf-qwen3-8b-base-base", "Qwen3-8B-Base without the adapter"),
+]
+
+
+def display_name(r: dict) -> str:
+    name = r.get("run", "")
+    return next((label for prefix, label in DISPLAY if name.startswith(prefix)), name)
+
+
+def comparison_table(runs: list[dict], set_name: str = "test") -> str:
+    """Full runs on one set, best macro-F1 first, with readable model names."""
+    rows = sorted((r for r in runs if r.get("set") == set_name and r.get("coverage", 1) >= 1),
+                  key=lambda r: -(r.get("macro_f1") or 0))
+    if not rows:
+        return ""
+    lines = ["| model | macro-F1 [95% CI] | accuracy | answers not a label (before the constraint) |",
+             "|---|---:|---:|---:|"]
+    for r in rows:
+        invalid = r.get("invalid_without_constraint")
+        free = r.get("run_free") or 0
+        inv = f"{invalid / free:.1%}" if free and invalid is not None else "n/a (classifier)"
+        acc = "–" if r.get("accuracy") is None else f"{r['accuracy']:.1%}"
+        lines.append(f"| {display_name(r)} | {ci(r, 'macro_f1')} | {acc} | {inv} |")
+    return "\n".join(lines) + "\n"
 
 
 def is_finetuned(r: dict) -> bool:
@@ -62,18 +99,25 @@ def model_card(repo: str | None = None, gguf_file: str | None = None,
     pull = (f"huggingface-cli download {repo} {gguf_file} Modelfile --local-dir ledgar\n"
             f"cd ledgar && ollama create {model} -f Modelfile") if repo else \
         f"ollama create {model} -f Modelfile   # in the folder with {gguf_file}"
+    runs = scored_runs()
+    test_table = comparison_table(runs, "test")
     return f"""---
+license: apache-2.0
+language: [en]
 base_model: {t['base_model']}
 library_name: gguf
 pipeline_tag: text-generation
-tags: [gguf, lora, qwen3, legal, contracts, text-classification, ledgar]
+datasets: [coastalcph/lex_glue]
+tags: [gguf, lora, qwen3, legal, contracts, text-classification, ledgar, ollama]
 ---
 
 # Qwen3-8B-Base fine-tuned for contract clause classification (LEDGAR)
 
 `{t['base_model']}` with a 16-bit LoRA adapter trained on 10,000 LEDGAR clauses
 (100 clause types), merged and quantized to **{x['quant']}** for Ollama / llama.cpp.
-{f'Adapter: [{adapter_repo}](https://huggingface.co/{adapter_repo}).' if adapter_repo else ''}
+Give it one clause from a contract; it answers with one of the 100 clause types.
+
+{f'Adapter: [{adapter_repo}](https://huggingface.co/{adapter_repo}) · ' if adapter_repo else ''}Code, data pipeline and all scored runs: [GitHub]({GITHUB})
 
 ## Use
 
@@ -109,10 +153,14 @@ Clause:
 
 ## Results
 
-Macro-F1 (each clause type scored separately, then averaged) with bootstrap 95%
-intervals. Fine-tuned runs in bold; `ollama-*` runs use this GGUF.
+1,500 held-out test clauses, never used for training or model selection. Macro-F1 scores
+each clause type separately and averages them, so the rare types count as much as the
+common ones; 95% intervals from 1,000 bootstrap resamples.
 
-{results_table(scored_runs())}
+{test_table or '_No full test-set runs yet._'}
+Every scored run (`ollama-ledgar-*` is this GGUF; fine-tuned runs in bold):
+
+{results_table(runs)}
 ## Training
 
 | | |
@@ -132,18 +180,75 @@ also across splits), 10,000 train / 1,000 val / 1,500 held-out test, stratified 
 
 ## Limitations
 
-Trained on SEC-filing contract clauses in English; other contract styles and languages
-are untested. One label per clause; clauses that fit several types get the most likely one.
+- Trained on SEC-filing contract clauses in English; other contract styles and languages
+  are untested.
+- One label per clause; a clause that fits several types gets the most likely one.
+- Most remaining errors are between near-synonym LEDGAR labels (Tax Withholdings vs
+  Withholdings, Defined Terms vs Definitions, Applicable Laws vs Governing Laws), where
+  the gold labels themselves are inconsistent.
+- Not legal advice: use it to sort and search clauses, not to decide what a contract means.
+
+License: Apache-2.0, as the base model. LEDGAR is part of LexGLUE (Chalkidis et al., 2022;
+Tuggener et al., 2020); see the dataset card for its terms.
+"""
+
+
+def adapter_card(adapter_repo: str, gguf_repo: str | None = None) -> str:
+    """Model card for the LoRA adapter repo (transformers + PEFT use)."""
+    t = load_config("train")
+    lora = t["lora"]
+    test_table = comparison_table(scored_runs(), "test")
+    return f"""---
+license: apache-2.0
+language: [en]
+base_model: {t['base_model']}
+library_name: peft
+pipeline_tag: text-generation
+datasets: [coastalcph/lex_glue]
+tags: [lora, peft, qwen3, legal, contracts, text-classification, ledgar]
+---
+
+# LoRA adapter: Qwen3-8B-Base for contract clause classification (LEDGAR)
+
+LoRA adapter (r {lora['r']}, alpha {lora['alpha']}, all linear layers, plus the trained rows of
+the chat tokens {', '.join(f'`{tok}`' for tok in lora.get('trainable_tokens') or [])}) for
+`{t['base_model']}`, trained in 16-bit on 10,000 LEDGAR clauses (100 clause types).
+{f'Quantized GGUF for Ollama / llama.cpp: [{gguf_repo}](https://huggingface.co/{gguf_repo}) · ' if gguf_repo else ''}Code and evaluation: [GitHub]({GITHUB})
+
+## Use with transformers + PEFT
+
+The prompt must be the training prompt: `ledgar_ft.prompts.build_messages` in the GitHub
+repo builds it (system = instruction + the 100 labels, user = `Clause:\\n<clause>`), rendered
+with the Qwen3 chat template and `enable_thinking=False`.
+
+```python
+from peft import PeftModel
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+tok = AutoTokenizer.from_pretrained("{t['base_model']}")
+base = AutoModelForCausalLM.from_pretrained("{t['base_model']}", dtype="auto", device_map="auto")
+model = PeftModel.from_pretrained(base, "{adapter_repo}")
+```
+
+Greedy decoding, stop at `<|im_end|>`; the answer is one label. `last-checkpoint/` holds
+the final training checkpoint (optimizer state included); the adapter at the root is the
+finished model.
+
+## Results (1,500 held-out test clauses)
+
+{test_table or '_No full test-set runs yet._'}
+Training settings, data cleaning and the full evaluation: see the GitHub repo.
 """
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=Path, default=resolve("reports/model_card.md"))
-    ap.add_argument("--repo")
+    ap.add_argument("--repo", help="GGUF repo id shown in the download command")
+    ap.add_argument("--adapter-repo", help="LoRA adapter repo id linked from the card")
     args = ap.parse_args(argv)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(model_card(args.repo), encoding="utf-8")
+    args.out.write_text(model_card(args.repo, adapter_repo=args.adapter_repo), encoding="utf-8")
     print(f"wrote {args.out}")
     return 0
 

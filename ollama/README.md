@@ -1,10 +1,11 @@
 # Serving the fine-tuned model with Ollama
 
 The Kaggle `production` (or `export,verify,publish`) stage publishes the quantized model to
-the private Hub repo `<your HF user>/ledgar-qwen3-8b-gguf`. Locally:
+the Hub repo `<your HF user>/ledgar-qwen3-8b-gguf` (the published one is
+[pkrprem6380/ledgar-qwen3-8b-gguf](https://huggingface.co/pkrprem6380/ledgar-qwen3-8b-gguf)). Locally:
 
 ```bash
-huggingface-cli login                       # once; a token that can read the private repo
+huggingface-cli login                       # only needed for a private repo
 huggingface-cli download <your HF user>/ledgar-qwen3-8b-gguf \
     ledgar-qwen3-8b-Q4_K_M.gguf Modelfile --local-dir ledgar
 cd ledgar && ollama create ledgar-qwen3:8b -f Modelfile

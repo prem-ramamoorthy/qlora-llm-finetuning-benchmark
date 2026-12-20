@@ -32,6 +32,8 @@ Stages (STAGES, comma-separated, run in the order given):
   export      adapter -> merged fp16 (checked) -> GGUF Q4_K_M -> Modelfile          GPU
   verify      the GGUF in Ollama on 100 val clauses vs the transformers answers     GPU
   publish     GGUF + Modelfile + model card + scored runs -> HF Hub (private)       CPU
+  publish_cards  refresh only the model cards, results.md and scored runs on the Hub
+              (no GGUF, no GPU needed); HUB_PUBLIC=1 also makes both repos public  CPU
 
   production  everything, in one go: data -> train -> predict_ft on val and test ->
               evaluate -> export -> verify -> publish. Training takes ~14 h, more than
@@ -50,6 +52,7 @@ Per-run settings (environment variables):
   SWEEP_ID    for sweep: empty = create a new sweep (its id is printed and saved in
               reports/sweep/); ENTITY/PROJECT/ID = continue that sweep
   SWEEP_COUNT for sweep: at most this many trials in this session (default: as many as fit)
+  HUB_PUBLIC  1 = publish / publish_cards make the GGUF and adapter repos public
   PRODUCTION_SETS  sets the production stage scores the fine-tuned model on (default
               "val,test"; add official_test for the 10,000-clause LexGLUE test, ~2 h)
 
@@ -83,6 +86,7 @@ LIMIT = os.environ.get("LIMIT")
 ADAPTER = os.environ.get("ADAPTER") or str(WORKDIR / "outputs" / "lora" / "adapter")
 SWEEP_ID = os.environ.get("SWEEP_ID") or "new"
 SWEEP_COUNT = os.environ.get("SWEEP_COUNT") or "99"
+HUB_PUBLIC = ["--public"] if os.environ.get("HUB_PUBLIC") == "1" else []
 PRODUCTION_SETS = [x.strip() for x in
                    (os.environ.get("PRODUCTION_SETS") or "val,test").split(",") if x.strip()]
 SESSION_HOURS = 11.75     # Kaggle stops a session at 12 h
@@ -117,13 +121,14 @@ def stage_commands(stage: str) -> list[list[str]]:
         "export": [m("ledgar_ft.export.merge"), m("ledgar_ft.export.gguf"),
                    m("ledgar_ft.export.modelfile")],
         "verify": [m("ledgar_ft.export.verify")],
-        "publish": [m("ledgar_ft.export.publish")],
+        "publish": [m("ledgar_ft.export.publish", *HUB_PUBLIC)],
+        "publish_cards": [m("ledgar_ft.export.publish", "--cards-only", *HUB_PUBLIC)],
     }[stage]
 
 
 ALL_STAGES = ["data", "review", "freeze", "smoke", "ollama", "vllm", "openai", "encoder", "train",
               "sweep", "predict_base", "predict_ft", "evaluate", "export", "verify", "publish",
-              "production"]
+              "publish_cards", "production"]
 GPU_STAGES = {"smoke", "ollama", "vllm", "encoder", "train", "sweep", "predict_base", "predict_ft",
               "export", "verify", "production"}
 # GPU stages that load a model with torch/vLLM: Ollama must not hold GPU memory then
@@ -328,6 +333,7 @@ def check_hub_write() -> None:
 
 SETUP = {"ollama": setup_ollama, "vllm": setup_vllm, "openai": check_openai,
          "sweep": check_wandb, "verify": start_ollama, "publish": check_hub_write,
+         "publish_cards": check_hub_write,
          "train": lambda: check_hub_write() if os.environ.get("HF_TOKEN") else None}
 
 
