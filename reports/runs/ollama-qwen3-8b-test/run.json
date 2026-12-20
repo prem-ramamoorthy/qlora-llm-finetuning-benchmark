@@ -1,0 +1,25 @@
+{
+  "backend": "ollama",
+  "model": "qwen3:8b",
+  "set": "test",
+  "mode": "fallback",
+  "prompt": "ledgar_ft.prompts (system: instruction + labels, user: clause)",
+  "run": "ollama-qwen3-8b-test",
+  "finished": "2026-12-20T17:48:53+00:00",
+  "hardware": {
+    "platform": "Linux-6.18.55+-x86_64-with-glibc2.39",
+    "cpu": "x86_64",
+    "cpus": 4,
+    "gpus": [
+      "Tesla T4",
+      "Tesla T4"
+    ]
+  },
+  "n": 1500,
+  "correct": 899,
+  "invalid_without_constraint": 62,
+  "run_free": 1500,
+  "constraint_used": 62,
+  "invalid_final": 0,
+  "wall_s_this_session": 1.9
+}

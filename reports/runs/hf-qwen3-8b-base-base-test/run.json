@@ -1,0 +1,26 @@
+{
+  "backend": "hf",
+  "model": "Qwen/Qwen3-8B-Base (no adapter)",
+  "set": "test",
+  "mode": "fallback",
+  "batch_size": 8,
+  "run": "hf-qwen3-8b-base-base-test",
+  "throughput_per_s": 0.7,
+  "finished": "2026-12-20T17:33:08+00:00",
+  "hardware": {
+    "platform": "Linux-6.18.55+-x86_64-with-glibc2.39",
+    "cpu": "x86_64",
+    "cpus": 4,
+    "gpus": [
+      "Tesla T4",
+      "Tesla T4"
+    ]
+  },
+  "n": 1500,
+  "correct": 233,
+  "invalid_without_constraint": 1489,
+  "run_free": 1500,
+  "constraint_used": 1489,
+  "invalid_final": 0,
+  "wall_s_this_session": 0.3
+}

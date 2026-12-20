@@ -19,6 +19,7 @@ import time
 
 import numpy as np
 import torch
+from torch.utils.data import SequentialSampler
 from transformers import (AutoModelForSequenceClassification, AutoTokenizer,
                           DataCollatorWithPadding, Trainer, TrainingArguments)
 
@@ -41,6 +42,16 @@ def length_grouping() -> dict:
     if "group_by_length" in params:
         return {"group_by_length": True}
     return {}
+
+
+class OrderedEvalTrainer(Trainer):
+    """Evaluation and prediction in dataset order. In transformers 5 the length grouping
+    also reorders the eval/predict batches, so trainer.predict() returns rows in a
+    different order than the clauses: zipped back onto the clauses, every prediction
+    landed on the wrong clause (the val score during training was fine, test 1.3%)."""
+
+    def _get_eval_sampler(self, eval_dataset, *args, **kwargs):
+        return SequentialSampler(eval_dataset)
 
 
 def training_args(cfg: dict, output_dir, epochs: float, warmup_steps: int) -> TrainingArguments:
@@ -92,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
     output_dir = resolve(args.output) / slug(args.model)
     per_step = cfg["batch_size"] * max(1, torch.cuda.device_count())
     warmup_steps = round(cfg["warmup_ratio"] * math.ceil(len(data["train"]) / per_step) * args.epochs)
-    trainer = Trainer(
+    trainer = OrderedEvalTrainer(
         model=model,
         args=training_args(cfg, output_dir, args.epochs, warmup_steps),
         train_dataset=data["train"], eval_dataset=data["val"],
@@ -108,6 +119,10 @@ def main(argv: list[str] | None = None) -> int:
         t = time.time()
         out = trainer.predict(data[name])
         per_request = (time.time() - t) / len(rows)
+        gold = np.array([d["labels"] for d in data[name]])
+        if out.label_ids is None or not np.array_equal(np.asarray(out.label_ids), gold):
+            sys.exit(f"ENCODER STOPPED: predictions for {name} are not in clause order "
+                     "(their gold labels don't line up with the clauses); nothing written")
         probs = torch.softmax(torch.tensor(out.predictions, dtype=torch.float32), -1).numpy()
         pred = probs.argmax(-1)
         run = Run(f"encoder-{slug(args.model)}-{name}"
