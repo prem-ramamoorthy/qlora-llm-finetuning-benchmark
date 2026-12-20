@@ -1,106 +1,62 @@
+---------------------------------------------------------------------------
+RuntimeError                              Traceback (most recent call last)
+/kaggle/working/bootstrap.py in <module>
+    497 
+    498 
+--> 499 main()
 
-=== pull latest prem-ramamoorthy/qlora-llm-finetuning-benchmark@main
-$ git fetch https://github.com/prem-ramamoorthy/qlora-llm-finetuning-benchmark.git main
-From https://github.com/prem-ramamoorthy/qlora-llm-finetuning-benchmark
- * branch            main       -> FETCH_HEAD
-$ git reset --hard FETCH_HEAD
-HEAD is now at 698b94b Add validation results for ollama-ledgar-qwen3-8b model
-$ git log -1 --format=commit %h  %s  (%cr)
-commit 698b94b  Add validation results for ollama-ledgar-qwen3-8b model  (5 minutes ago)
+/kaggle/working/bootstrap.py in main()
+    489                     SETUP[stage]()
+    490                 for cmd in stage_commands(stage):
+--> 491                     run(cmd, cwd=WORKDIR, env=env)
+    492         finally:
+    493             zip_outputs()              # keep what finished, even when a later step fails
 
-=== install dependencies
-$ /usr/bin/python3 -m pip install -q -r requirements-kaggle.txt
-$ /usr/bin/python3 -m pip install -q -e . --no-deps
-$ /usr/bin/python3 -m pip uninstall -q -y torchao
-WARNING: Skipping torchao as it is not installed.
+/kaggle/working/bootstrap.py in run(cmd, cwd, env, secret)
+    156         print(line, end="", flush=True)
+    157     if proc.wait() != 0:
+--> 158         raise RuntimeError(f"command failed ({proc.returncode}): {shown}\n"
+    159                            "----- last output lines -----\n" + "".join(tail))
+    160 
 
-=== hardware
-$ nvidia-smi --query-gpu=index,name,memory.total --format=csv
-index, name, memory.total [MiB]
-0, Tesla T4, 15360 MiB
-1, Tesla T4, 15360 MiB
-CUDA GPUs visible to torch: 2
+RuntimeError: command failed (1): /usr/bin/python3 -m ledgar_ft.baselines.encoder --sets test
+----- last output lines -----
+[transformers] You passed `num_labels=100` which is incompatible to the `id2label` map of length `2`.
 
-=== stage data: data/processed is validated and built from 5654ce2, skipping (FORCE_DATA=1 to rebuild)
-21 result files zipped to /kaggle/working/ledgar_outputs.zip (download it from the Output panel)
-stage data done in 0s
+Loading weights:   0%|          | 0/199 [00:00<?, ?it/s]
+Loading weights: 100%|██████████| 199/199 [00:00<00:00, 10609.99it/s]
+[transformers] BertForSequenceClassification LOAD REPORT from: nlpaueb/legal-bert-base-uncased
+Key                                        | Status     | 
+-------------------------------------------+------------+-
+cls.seq_relationship.bias                  | UNEXPECTED | 
+cls.predictions.transform.LayerNorm.bias   | UNEXPECTED | 
+cls.predictions.transform.dense.weight     | UNEXPECTED | 
+cls.predictions.transform.LayerNorm.weight | UNEXPECTED | 
+cls.seq_relationship.weight                | UNEXPECTED | 
+cls.predictions.decoder.weight             | UNEXPECTED | 
+cls.predictions.transform.dense.bias       | UNEXPECTED | 
+cls.predictions.bias                       | UNEXPECTED | 
+cls.predictions.decoder.bias               | UNEXPECTED | 
+classifier.bias                            | MISSING    | 
+classifier.weight                          | MISSING    | 
 
-=== stage predict_base on test
-$ /usr/bin/python3 -m ledgar_ft.eval.hf_predict --set test
-hf-qwen3-8b-base-base-test: 1500 clauses, 0 already done
-
-Fetching 5 files:   0%|          | 0/5 [00:00<?, ?it/s]
-Fetching 5 files:  20%|██        | 1/5 [00:35<02:23, 35.87s/it]
-Fetching 5 files:  40%|████      | 2/5 [01:05<01:36, 32.24s/it]
-Fetching 5 files:  60%|██████    | 3/5 [01:17<00:45, 22.84s/it]
-Fetching 5 files: 100%|██████████| 5/5 [01:17<00:00, 15.45s/it]
-
-Loading weights:   0%|          | 0/399 [00:00<?, ?it/s]
-Loading weights:   0%|          | 1/399 [00:14<1:35:09, 14.35s/it]
-Loading weights:   1%|          | 2/399 [00:15<43:45,  6.61s/it]  
-Loading weights:  20%|██        | 81/399 [00:16<00:34,  9.23it/s]
-Loading weights:  22%|██▏       | 87/399 [00:16<00:33,  9.33it/s]
-Loading weights:  23%|██▎       | 92/399 [00:17<00:32,  9.40it/s]
-Loading weights:  24%|██▍       | 95/399 [00:17<00:31,  9.76it/s]
-Loading weights:  26%|██▌       | 103/399 [00:17<00:25, 11.83it/s]
-Loading weights:  29%|██▊       | 114/399 [00:19<00:29,  9.72it/s]
-Loading weights:  31%|███▏      | 125/399 [00:20<00:30,  9.12it/s]
-Loading weights:  32%|███▏      | 127/399 [00:20<00:29,  9.12it/s]
-Loading weights:  34%|███▍      | 136/399 [00:22<00:32,  8.10it/s]
-Loading weights:  35%|███▍      | 138/399 [00:22<00:31,  8.20it/s]
-Loading weights:  37%|███▋      | 147/399 [00:23<00:33,  7.45it/s]
-Loading weights:  40%|███▉      | 158/399 [00:25<00:33,  7.24it/s]
-Loading weights:  42%|████▏     | 169/399 [00:26<00:30,  7.45it/s]
-Loading weights:  43%|████▎     | 170/399 [00:27<00:30,  7.39it/s]
-Loading weights:  45%|████▌     | 180/399 [00:28<00:30,  7.14it/s]
-Loading weights:  48%|████▊     | 191/399 [00:30<00:28,  7.20it/s]
-Loading weights:  48%|████▊     | 193/399 [00:30<00:27,  7.60it/s]
-Loading weights:  51%|█████     | 202/399 [00:31<00:27,  7.04it/s]
-Loading weights:  53%|█████▎    | 213/399 [00:33<00:25,  7.24it/s]
-Loading weights:  54%|█████▎    | 214/399 [00:33<00:25,  7.18it/s]
-Loading weights:  56%|█████▌    | 224/399 [00:34<00:24,  7.19it/s]
-Loading weights:  57%|█████▋    | 226/399 [00:34<00:23,  7.41it/s]
-Loading weights:  59%|█████▉    | 235/399 [00:36<00:23,  7.00it/s]
-Loading weights:  62%|██████▏   | 246/399 [00:37<00:21,  7.06it/s]
-Loading weights:  64%|██████▍   | 257/399 [00:39<00:19,  7.21it/s]
-Loading weights:  65%|██████▍   | 258/399 [00:39<00:19,  7.25it/s]
-Loading weights:  67%|██████▋   | 268/399 [00:40<00:18,  7.14it/s]
-Loading weights:  68%|██████▊   | 270/399 [00:40<00:17,  7.54it/s]
-Loading weights:  70%|██████▉   | 279/399 [00:42<00:17,  6.83it/s]
-Loading weights:  73%|███████▎  | 290/399 [00:43<00:14,  7.31it/s]
-Loading weights:  73%|███████▎  | 291/399 [00:44<00:15,  7.08it/s]
-Loading weights:  75%|███████▌  | 301/399 [00:45<00:13,  7.49it/s]
-Loading weights:  76%|███████▌  | 302/399 [00:45<00:13,  7.15it/s]
-Loading weights:  76%|███████▌  | 303/399 [00:45<00:13,  7.25it/s]
-Loading weights:  78%|███████▊  | 312/399 [00:46<00:12,  6.92it/s]
-Loading weights:  81%|████████  | 323/399 [00:48<00:11,  6.76it/s]
-Loading weights:  84%|████████▎ | 334/399 [00:49<00:08,  7.24it/s]
-Loading weights:  84%|████████▍ | 335/399 [00:50<00:08,  7.31it/s]
-Loading weights:  86%|████████▋ | 345/399 [00:51<00:07,  7.06it/s]
-Loading weights:  89%|████████▉ | 356/399 [00:53<00:06,  6.98it/s]
-Loading weights:  92%|█████████▏| 367/399 [00:54<00:04,  7.29it/s]
-Loading weights:  92%|█████████▏| 368/399 [00:54<00:04,  7.26it/s]
-Loading weights:  95%|█████████▍| 378/399 [00:56<00:02,  7.19it/s]
-Loading weights:  95%|█████████▍| 379/399 [00:56<00:02,  7.06it/s]
-Loading weights:  97%|█████████▋| 389/399 [00:57<00:01,  7.16it/s]
-Loading weights: 100%|██████████| 399/399 [00:57<00:00,  6.91it/s]
-GPUs: 2 | device map: [0, 1]
-fp16 overflow guards on 289 modules
+Notes:
+- UNEXPECTED:	can be ignored when loading from different task/architecture; not ok if you expect identical arch.
+- MISSING:	those params were newly initialized because missing from the checkpoint. Consider training on your downstream task.
 Traceback (most recent call last):
   File "<frozen runpy>", line 203, in _run_module_as_main
   File "<frozen runpy>", line 88, in _run_code
-  File "/kaggle/working/qlora-llm-finetuning-benchmark/src/ledgar_ft/eval/hf_predict.py", line 241, in <module>
+  File "/kaggle/working/qlora-llm-finetuning-benchmark/src/ledgar_ft/baselines/encoder.py", line 113, in <module>
     sys.exit(main())
              ~~~~^^
-  File "/kaggle/working/qlora-llm-finetuning-benchmark/src/ledgar_ft/eval/hf_predict.py", line 232, in main
-    run.write(predict(model, tokenizer, part, labels, args.batch_size,
-              ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-                      ecfg["max_new_tokens"], args.mode))
-                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/kaggle/working/qlora-llm-finetuning-benchmark/src/ledgar_ft/eval/hf_predict.py", line 108, in predict
-    free = (generate(model, tokenizer, records, labels, batch_size, max_new_tokens)
-            ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/kaggle/working/qlora-llm-finetuning-benchmark/src/ledgar_ft/eval/hf_predict.py", line 88, in generate
-    logp = torch.stack([torch.log_softmax(step.float(), -1) for step in out.logits], 1)
-torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 224.00 MiB. GPU 0 has a total capacity of 14.56 GiB of which 184.81 MiB is free. Process 1456 has 5.34 GiB memory in use. Including non-PyTorch memory, this process has 9.04 GiB memory in use. Of the allocated memory 8.48 GiB is allocated by PyTorch, and 441.86 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://docs.pytorch.org/docs/stable/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf)
-21 result files zipped to /kaggle/working/ledgar_outputs.zip (download it from the Output panel)
+  File "/kaggle/working/qlora-llm-finetuning-benchmark/src/ledgar_ft/baselines/encoder.py", line 72, in main
+    args=TrainingArguments(
+         ~~~~~~~~~~~~~~~~~^
+        output_dir=str(output_dir), seed=cfg["seed"], num_train_epochs=args.epochs,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+        load_best_model_at_end=True, metric_for_best_model="macro_f1",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        logging_steps=50, report_to="none", group_by_length=True),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: TrainingArguments.__init__() got an unexpected keyword argument 'group_by_length'

@@ -128,6 +128,9 @@ GPU_STAGES = {"smoke", "ollama", "vllm", "encoder", "train", "sweep", "predict_b
               "export", "verify", "production"}
 # GPU stages that load a model with torch/vLLM: Ollama must not hold GPU memory then
 TORCH_GPU_STAGES = GPU_STAGES - {"ollama", "verify", "production"}
+# Stages whose failure doesn't make the later ones pointless: the run goes on without them
+INDEPENDENT_STAGES = {"smoke", "ollama", "vllm", "openai", "encoder", "predict_base",
+                      "predict_ft", "review"}
 # Everything the processed data depends on: a new commit touching any of these rebuilds it.
 DATA_SOURCES = ["data/raw", "data/review", "src/ledgar_ft/data", "src/ledgar_ft/prompts.py",
                 "src/ledgar_ft/train/tokenization.py", "configs/data.yaml"]
@@ -469,11 +472,14 @@ def main() -> None:
     n_gpu = show_gpus()
 
     env = {**os.environ, "PYTHONUNBUFFERED": "1", "TOKENIZERS_PARALLELISM": "false"}
-    for stage in [s.strip() for s in STAGES if s.strip()]:
+    stages = [s.strip() for s in STAGES if s.strip()]
+    for stage in stages:                 # check them all before spending any GPU time
         if stage not in ALL_STAGES:
             raise ValueError(f"unknown stage {stage!r}; choose from {ALL_STAGES}")
         if stage in GPU_STAGES and n_gpu == 0:
             raise RuntimeError(f"stage {stage!r} needs a GPU: Settings -> Accelerator -> GPU T4 x2")
+    failed = []
+    for stage in stages:
         t = time.time()
         try:
             if stage == "data":
@@ -489,10 +495,22 @@ def main() -> None:
                     SETUP[stage]()
                 for cmd in stage_commands(stage):
                     run(cmd, cwd=WORKDIR, env=env)
+        except Exception as e:
+            if stage not in INDEPENDENT_STAGES:
+                raise
+            # one baseline failing must not throw away the GPU time of the ones after it
+            failed.append(stage)
+            log(f"STAGE {stage} FAILED after {time.time() - t:.0f}s, going on with the next "
+                f"stages:\n{e}")
+            continue
         finally:
             zip_outputs()              # keep what finished, even when a later step fails
         print(f"stage {stage} done in {time.time() - t:.0f}s", flush=True)
 
+    if failed:
+        raise RuntimeError(f"these stages failed (their errors are above): {', '.join(failed)}; "
+                           f"the others finished in {time.time() - start:.0f}s and their results "
+                           "are in ledgar_outputs.zip")
     log(f"all done in {time.time() - start:.0f}s | repo at {WORKDIR}")
 
 

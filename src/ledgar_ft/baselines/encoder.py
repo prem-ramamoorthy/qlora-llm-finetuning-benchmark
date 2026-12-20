@@ -12,6 +12,7 @@ cut at max_length tokens. This is the classic LexGLUE setup, and the cheap model
 One GPU is plenty (T4: a few minutes per epoch); on CPU only for a tiny local check.
 """
 import argparse
+import inspect
 import math
 import sys
 import time
@@ -28,6 +29,30 @@ from ledgar_ft.eval.metrics import scores
 from ledgar_ft.eval.predict import Run, print_summary, slug
 from ledgar_ft.io import read_jsonl
 from ledgar_ft.labels import load_labels
+
+
+def length_grouping() -> dict:
+    """Batch clauses of similar length together (less padding, faster epochs). The
+    argument was renamed in transformers 5: group_by_length=True became
+    train_sampling_strategy="group_by_length". Pass whichever this version has."""
+    params = inspect.signature(TrainingArguments.__init__).parameters
+    if "train_sampling_strategy" in params:
+        return {"train_sampling_strategy": "group_by_length"}
+    if "group_by_length" in params:
+        return {"group_by_length": True}
+    return {}
+
+
+def training_args(cfg: dict, output_dir, epochs: float, warmup_steps: int) -> TrainingArguments:
+    return TrainingArguments(
+        output_dir=str(output_dir), seed=cfg["seed"], num_train_epochs=epochs,
+        per_device_train_batch_size=cfg["batch_size"], per_device_eval_batch_size=64,
+        learning_rate=cfg["learning_rate"], weight_decay=cfg["weight_decay"],
+        warmup_steps=warmup_steps,
+        lr_scheduler_type="linear", fp16=torch.cuda.is_available(),
+        eval_strategy="epoch", save_strategy="epoch", save_total_limit=1,
+        load_best_model_at_end=True, metric_for_best_model="macro_f1",
+        logging_steps=50, report_to="none", **length_grouping())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -57,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     data = {name: encode(rows) for name, rows in sets.items()}
 
     model = AutoModelForSequenceClassification.from_pretrained(
-        args.model, num_labels=len(labels), id2label=dict(enumerate(labels)), label2id=index)
+        args.model, id2label=dict(enumerate(labels)), label2id=index)  # sets num_labels (100)
 
     def compute_metrics(p):
         pred = p.predictions.argmax(-1)
@@ -69,15 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     warmup_steps = round(cfg["warmup_ratio"] * math.ceil(len(data["train"]) / per_step) * args.epochs)
     trainer = Trainer(
         model=model,
-        args=TrainingArguments(
-            output_dir=str(output_dir), seed=cfg["seed"], num_train_epochs=args.epochs,
-            per_device_train_batch_size=cfg["batch_size"], per_device_eval_batch_size=64,
-            learning_rate=cfg["learning_rate"], weight_decay=cfg["weight_decay"],
-            warmup_steps=warmup_steps,
-            lr_scheduler_type="linear", fp16=torch.cuda.is_available(),
-            eval_strategy="epoch", save_strategy="epoch", save_total_limit=1,
-            load_best_model_at_end=True, metric_for_best_model="macro_f1",
-            logging_steps=50, report_to="none", group_by_length=True),
+        args=training_args(cfg, output_dir, args.epochs, warmup_steps),
         train_dataset=data["train"], eval_dataset=data["val"],
         data_collator=DataCollatorWithPadding(tokenizer), compute_metrics=compute_metrics,
     )
