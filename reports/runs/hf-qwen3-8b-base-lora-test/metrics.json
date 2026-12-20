@@ -1,0 +1,813 @@
+{
+  "run": "hf-qwen3-8b-base-lora-test",
+  "backend": "hf",
+  "model": "Qwen/Qwen3-8B-Base + /kaggle/working/qlora-llm-finetuning-benchmark/outputs/lora/adapter",
+  "set": "test",
+  "mode": "fallback",
+  "set_size": 1500,
+  "coverage": 1.0,
+  "n": 1500,
+  "accuracy": 0.8033333333333333,
+  "macro_f1": 0.7442538912291442,
+  "micro_f1": 0.8033333333333333,
+  "invalid": 0,
+  "labels_scored": 100,
+  "ci": {
+    "macro_f1": [
+      0.7122010368147819,
+      0.7582995806566969
+    ],
+    "micro_f1": [
+      0.7813166666666667,
+      0.824
+    ],
+    "accuracy": [
+      0.7813166666666667,
+      0.824
+    ]
+  },
+  "ci_level": 0.95,
+  "ci_resamples": 1000,
+  "top_confusions": [
+    {
+      "gold": "Defined Terms",
+      "predicted": "Definitions",
+      "count": 9,
+      "share_of_gold": 1.0
+    },
+    {
+      "gold": "Tax Withholdings",
+      "predicted": "Withholdings",
+      "count": 9,
+      "share_of_gold": 0.6923076923076923
+    },
+    {
+      "gold": "Taxes",
+      "predicted": "Withholdings",
+      "count": 7,
+      "share_of_gold": 0.28
+    },
+    {
+      "gold": "Successors",
+      "predicted": "Binding Effects",
+      "count": 7,
+      "share_of_gold": 0.5
+    },
+    {
+      "gold": "Interpretations",
+      "predicted": "Construction",
+      "count": 7,
+      "share_of_gold": 0.5384615384615384
+    },
+    {
+      "gold": "Applicable Laws",
+      "predicted": "Governing Laws",
+      "count": 7,
+      "share_of_gold": 0.7
+    },
+    {
+      "gold": "Jurisdictions",
+      "predicted": "Submission To Jurisdiction",
+      "count": 6,
+      "share_of_gold": 0.75
+    },
+    {
+      "gold": "Integration",
+      "predicted": "Entire Agreements",
+      "count": 5,
+      "share_of_gold": 0.45454545454545453
+    },
+    {
+      "gold": "Modifications",
+      "predicted": "Amendments",
+      "count": 4,
+      "share_of_gold": 0.4
+    },
+    {
+      "gold": "Waivers",
+      "predicted": "No Waivers",
+      "count": 4,
+      "share_of_gold": 0.18181818181818182
+    }
+  ],
+  "invalid_without_constraint": 3,
+  "run_free": 1500,
+  "constraint_used": 3,
+  "latency_p50_s": 0.682,
+  "latency_p95_s": 1.1,
+  "mean_input_tokens": 530.8733333333333,
+  "mean_output_tokens": 3.544,
+  "cost_per_1k_usd": null,
+  "throughput_per_s": 1.33,
+  "hardware": {
+    "platform": "Linux-6.18.55+-x86_64-with-glibc2.39",
+    "cpu": "x86_64",
+    "cpus": 4,
+    "gpus": [
+      "Tesla T4",
+      "Tesla T4"
+    ]
+  },
+  "per_label": {
+    "Adjustments": {
+      "tp": 13,
+      "fp": 1,
+      "fn": 0,
+      "support": 13,
+      "f1": 0.9629629629629629
+    },
+    "Agreements": {
+      "tp": 5,
+      "fp": 1,
+      "fn": 5,
+      "support": 10,
+      "f1": 0.625
+    },
+    "Amendments": {
+      "tp": 25,
+      "fp": 4,
+      "fn": 4,
+      "support": 29,
+      "f1": 0.8620689655172413
+    },
+    "Anti-Corruption Laws": {
+      "tp": 6,
+      "fp": 0,
+      "fn": 1,
+      "support": 7,
+      "f1": 0.9230769230769231
+    },
+    "Applicable Laws": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 10,
+      "support": 10,
+      "f1": 0.0
+    },
+    "Approvals": {
+      "tp": 4,
+      "fp": 3,
+      "fn": 3,
+      "support": 7,
+      "f1": 0.5714285714285714
+    },
+    "Arbitration": {
+      "tp": 9,
+      "fp": 0,
+      "fn": 0,
+      "support": 9,
+      "f1": 1.0
+    },
+    "Assignments": {
+      "tp": 25,
+      "fp": 5,
+      "fn": 1,
+      "support": 26,
+      "f1": 0.8928571428571429
+    },
+    "Assigns": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 3,
+      "support": 4,
+      "f1": 0.4
+    },
+    "Authority": {
+      "tp": 8,
+      "fp": 6,
+      "fn": 3,
+      "support": 11,
+      "f1": 0.64
+    },
+    "Authorizations": {
+      "tp": 11,
+      "fp": 3,
+      "fn": 3,
+      "support": 14,
+      "f1": 0.7857142857142857
+    },
+    "Base Salary": {
+      "tp": 14,
+      "fp": 0,
+      "fn": 1,
+      "support": 15,
+      "f1": 0.9655172413793104
+    },
+    "Benefits": {
+      "tp": 10,
+      "fp": 0,
+      "fn": 4,
+      "support": 14,
+      "f1": 0.8333333333333334
+    },
+    "Binding Effects": {
+      "tp": 13,
+      "fp": 13,
+      "fn": 5,
+      "support": 18,
+      "f1": 0.5909090909090909
+    },
+    "Books": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "support": 2,
+      "f1": 1.0
+    },
+    "Brokers": {
+      "tp": 12,
+      "fp": 0,
+      "fn": 0,
+      "support": 12,
+      "f1": 1.0
+    },
+    "Capitalization": {
+      "tp": 9,
+      "fp": 0,
+      "fn": 0,
+      "support": 9,
+      "f1": 1.0
+    },
+    "Change In Control": {
+      "tp": 14,
+      "fp": 4,
+      "fn": 0,
+      "support": 14,
+      "f1": 0.875
+    },
+    "Closings": {
+      "tp": 11,
+      "fp": 0,
+      "fn": 0,
+      "support": 11,
+      "f1": 1.0
+    },
+    "Compliance With Laws": {
+      "tp": 22,
+      "fp": 4,
+      "fn": 5,
+      "support": 27,
+      "f1": 0.8301886792452831
+    },
+    "Confidentiality": {
+      "tp": 19,
+      "fp": 2,
+      "fn": 2,
+      "support": 21,
+      "f1": 0.9047619047619048
+    },
+    "Consent To Jurisdiction": {
+      "tp": 3,
+      "fp": 4,
+      "fn": 5,
+      "support": 8,
+      "f1": 0.4
+    },
+    "Consents": {
+      "tp": 9,
+      "fp": 3,
+      "fn": 5,
+      "support": 14,
+      "f1": 0.6923076923076923
+    },
+    "Construction": {
+      "tp": 7,
+      "fp": 8,
+      "fn": 4,
+      "support": 11,
+      "f1": 0.5384615384615384
+    },
+    "Cooperation": {
+      "tp": 11,
+      "fp": 2,
+      "fn": 2,
+      "support": 13,
+      "f1": 0.8461538461538461
+    },
+    "Costs": {
+      "tp": 3,
+      "fp": 0,
+      "fn": 3,
+      "support": 6,
+      "f1": 0.6666666666666666
+    },
+    "Counterparts": {
+      "tp": 54,
+      "fp": 3,
+      "fn": 1,
+      "support": 55,
+      "f1": 0.9642857142857143
+    },
+    "Death": {
+      "tp": 10,
+      "fp": 1,
+      "fn": 2,
+      "support": 12,
+      "f1": 0.8695652173913043
+    },
+    "Defined Terms": {
+      "tp": 0,
+      "fp": 1,
+      "fn": 9,
+      "support": 9,
+      "f1": 0.0
+    },
+    "Definitions": {
+      "tp": 14,
+      "fp": 10,
+      "fn": 4,
+      "support": 18,
+      "f1": 0.6666666666666666
+    },
+    "Disability": {
+      "tp": 9,
+      "fp": 2,
+      "fn": 1,
+      "support": 10,
+      "f1": 0.8571428571428571
+    },
+    "Disclosures": {
+      "tp": 14,
+      "fp": 1,
+      "fn": 1,
+      "support": 15,
+      "f1": 0.9333333333333333
+    },
+    "Duties": {
+      "tp": 6,
+      "fp": 5,
+      "fn": 5,
+      "support": 11,
+      "f1": 0.5454545454545454
+    },
+    "Effective Dates": {
+      "tp": 11,
+      "fp": 5,
+      "fn": 2,
+      "support": 13,
+      "f1": 0.7586206896551724
+    },
+    "Effectiveness": {
+      "tp": 1,
+      "fp": 3,
+      "fn": 7,
+      "support": 8,
+      "f1": 0.16666666666666666
+    },
+    "Employment": {
+      "tp": 9,
+      "fp": 5,
+      "fn": 1,
+      "support": 10,
+      "f1": 0.75
+    },
+    "Enforceability": {
+      "tp": 6,
+      "fp": 4,
+      "fn": 3,
+      "support": 9,
+      "f1": 0.631578947368421
+    },
+    "Enforcements": {
+      "tp": 4,
+      "fp": 3,
+      "fn": 5,
+      "support": 9,
+      "f1": 0.5
+    },
+    "Entire Agreements": {
+      "tp": 45,
+      "fp": 10,
+      "fn": 2,
+      "support": 47,
+      "f1": 0.8823529411764706
+    },
+    "Erisa": {
+      "tp": 11,
+      "fp": 0,
+      "fn": 0,
+      "support": 11,
+      "f1": 1.0
+    },
+    "Existence": {
+      "tp": 6,
+      "fp": 0,
+      "fn": 3,
+      "support": 9,
+      "f1": 0.8
+    },
+    "Expenses": {
+      "tp": 21,
+      "fp": 5,
+      "fn": 3,
+      "support": 24,
+      "f1": 0.84
+    },
+    "Fees": {
+      "tp": 12,
+      "fp": 3,
+      "fn": 2,
+      "support": 14,
+      "f1": 0.8275862068965517
+    },
+    "Financial Statements": {
+      "tp": 12,
+      "fp": 0,
+      "fn": 0,
+      "support": 12,
+      "f1": 1.0
+    },
+    "Forfeitures": {
+      "tp": 10,
+      "fp": 2,
+      "fn": 0,
+      "support": 10,
+      "f1": 0.9090909090909091
+    },
+    "Further Assurances": {
+      "tp": 20,
+      "fp": 1,
+      "fn": 1,
+      "support": 21,
+      "f1": 0.9523809523809523
+    },
+    "General": {
+      "tp": 13,
+      "fp": 4,
+      "fn": 13,
+      "support": 26,
+      "f1": 0.6046511627906976
+    },
+    "Governing Laws": {
+      "tp": 63,
+      "fp": 15,
+      "fn": 2,
+      "support": 65,
+      "f1": 0.8811188811188811
+    },
+    "Headings": {
+      "tp": 29,
+      "fp": 1,
+      "fn": 0,
+      "support": 29,
+      "f1": 0.9830508474576272
+    },
+    "Indemnifications": {
+      "tp": 17,
+      "fp": 4,
+      "fn": 4,
+      "support": 21,
+      "f1": 0.8095238095238095
+    },
+    "Indemnity": {
+      "tp": 3,
+      "fp": 6,
+      "fn": 4,
+      "support": 7,
+      "f1": 0.375
+    },
+    "Insurances": {
+      "tp": 18,
+      "fp": 3,
+      "fn": 0,
+      "support": 18,
+      "f1": 0.9230769230769231
+    },
+    "Integration": {
+      "tp": 3,
+      "fp": 1,
+      "fn": 8,
+      "support": 11,
+      "f1": 0.4
+    },
+    "Intellectual Property": {
+      "tp": 9,
+      "fp": 1,
+      "fn": 2,
+      "support": 11,
+      "f1": 0.8571428571428571
+    },
+    "Interests": {
+      "tp": 7,
+      "fp": 1,
+      "fn": 2,
+      "support": 9,
+      "f1": 0.8235294117647058
+    },
+    "Interpretations": {
+      "tp": 5,
+      "fp": 5,
+      "fn": 8,
+      "support": 13,
+      "f1": 0.43478260869565216
+    },
+    "Jurisdictions": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 7,
+      "support": 8,
+      "f1": 0.2222222222222222
+    },
+    "Liens": {
+      "tp": 9,
+      "fp": 0,
+      "fn": 1,
+      "support": 10,
+      "f1": 0.9473684210526315
+    },
+    "Litigations": {
+      "tp": 17,
+      "fp": 1,
+      "fn": 1,
+      "support": 18,
+      "f1": 0.9444444444444444
+    },
+    "Miscellaneous": {
+      "tp": 8,
+      "fp": 6,
+      "fn": 5,
+      "support": 13,
+      "f1": 0.5925925925925926
+    },
+    "Modifications": {
+      "tp": 4,
+      "fp": 1,
+      "fn": 6,
+      "support": 10,
+      "f1": 0.5333333333333333
+    },
+    "No Conflicts": {
+      "tp": 14,
+      "fp": 5,
+      "fn": 0,
+      "support": 14,
+      "f1": 0.8484848484848485
+    },
+    "No Defaults": {
+      "tp": 9,
+      "fp": 0,
+      "fn": 2,
+      "support": 11,
+      "f1": 0.9
+    },
+    "No Waivers": {
+      "tp": 10,
+      "fp": 5,
+      "fn": 3,
+      "support": 13,
+      "f1": 0.7142857142857143
+    },
+    "Non-Disparagement": {
+      "tp": 10,
+      "fp": 1,
+      "fn": 0,
+      "support": 10,
+      "f1": 0.9523809523809523
+    },
+    "Notices": {
+      "tp": 49,
+      "fp": 2,
+      "fn": 0,
+      "support": 49,
+      "f1": 0.98
+    },
+    "Organizations": {
+      "tp": 10,
+      "fp": 5,
+      "fn": 3,
+      "support": 13,
+      "f1": 0.7142857142857143
+    },
+    "Participations": {
+      "tp": 12,
+      "fp": 0,
+      "fn": 0,
+      "support": 12,
+      "f1": 1.0
+    },
+    "Payments": {
+      "tp": 14,
+      "fp": 9,
+      "fn": 3,
+      "support": 17,
+      "f1": 0.7
+    },
+    "Positions": {
+      "tp": 2,
+      "fp": 3,
+      "fn": 6,
+      "support": 8,
+      "f1": 0.3076923076923077
+    },
+    "Powers": {
+      "tp": 2,
+      "fp": 3,
+      "fn": 4,
+      "support": 6,
+      "f1": 0.36363636363636365
+    },
+    "Publicity": {
+      "tp": 6,
+      "fp": 0,
+      "fn": 2,
+      "support": 8,
+      "f1": 0.8571428571428571
+    },
+    "Qualifications": {
+      "tp": 2,
+      "fp": 1,
+      "fn": 2,
+      "support": 4,
+      "f1": 0.5714285714285714
+    },
+    "Records": {
+      "tp": 8,
+      "fp": 2,
+      "fn": 0,
+      "support": 8,
+      "f1": 0.8888888888888888
+    },
+    "Releases": {
+      "tp": 9,
+      "fp": 2,
+      "fn": 1,
+      "support": 10,
+      "f1": 0.8571428571428571
+    },
+    "Remedies": {
+      "tp": 12,
+      "fp": 6,
+      "fn": 4,
+      "support": 16,
+      "f1": 0.7058823529411765
+    },
+    "Representations": {
+      "tp": 9,
+      "fp": 3,
+      "fn": 6,
+      "support": 15,
+      "f1": 0.6666666666666666
+    },
+    "Sales": {
+      "tp": 7,
+      "fp": 2,
+      "fn": 2,
+      "support": 9,
+      "f1": 0.7777777777777778
+    },
+    "Sanctions": {
+      "tp": 6,
+      "fp": 1,
+      "fn": 0,
+      "support": 6,
+      "f1": 0.9230769230769231
+    },
+    "Severability": {
+      "tp": 44,
+      "fp": 4,
+      "fn": 2,
+      "support": 46,
+      "f1": 0.9361702127659575
+    },
+    "Solvency": {
+      "tp": 12,
+      "fp": 0,
+      "fn": 0,
+      "support": 12,
+      "f1": 1.0
+    },
+    "Specific Performance": {
+      "tp": 5,
+      "fp": 2,
+      "fn": 4,
+      "support": 9,
+      "f1": 0.625
+    },
+    "Submission To Jurisdiction": {
+      "tp": 4,
+      "fp": 10,
+      "fn": 3,
+      "support": 7,
+      "f1": 0.38095238095238093
+    },
+    "Subsidiaries": {
+      "tp": 11,
+      "fp": 0,
+      "fn": 0,
+      "support": 11,
+      "f1": 1.0
+    },
+    "Successors": {
+      "tp": 6,
+      "fp": 2,
+      "fn": 8,
+      "support": 14,
+      "f1": 0.5454545454545454
+    },
+    "Survival": {
+      "tp": 27,
+      "fp": 6,
+      "fn": 0,
+      "support": 27,
+      "f1": 0.9
+    },
+    "Tax Withholdings": {
+      "tp": 3,
+      "fp": 5,
+      "fn": 10,
+      "support": 13,
+      "f1": 0.2857142857142857
+    },
+    "Taxes": {
+      "tp": 15,
+      "fp": 6,
+      "fn": 10,
+      "support": 25,
+      "f1": 0.6521739130434783
+    },
+    "Terminations": {
+      "tp": 12,
+      "fp": 1,
+      "fn": 5,
+      "support": 17,
+      "f1": 0.8
+    },
+    "Terms": {
+      "tp": 19,
+      "fp": 4,
+      "fn": 5,
+      "support": 24,
+      "f1": 0.8085106382978723
+    },
+    "Titles": {
+      "tp": 7,
+      "fp": 1,
+      "fn": 3,
+      "support": 10,
+      "f1": 0.7777777777777778
+    },
+    "Transactions With Affiliates": {
+      "tp": 9,
+      "fp": 1,
+      "fn": 0,
+      "support": 9,
+      "f1": 0.9473684210526315
+    },
+    "Use Of Proceeds": {
+      "tp": 17,
+      "fp": 0,
+      "fn": 0,
+      "support": 17,
+      "f1": 1.0
+    },
+    "Vacations": {
+      "tp": 10,
+      "fp": 0,
+      "fn": 0,
+      "support": 10,
+      "f1": 1.0
+    },
+    "Venues": {
+      "tp": 1,
+      "fp": 1,
+      "fn": 6,
+      "support": 7,
+      "f1": 0.2222222222222222
+    },
+    "Vesting": {
+      "tp": 14,
+      "fp": 1,
+      "fn": 1,
+      "support": 15,
+      "f1": 0.9333333333333333
+    },
+    "Waiver Of Jury Trials": {
+      "tp": 14,
+      "fp": 0,
+      "fn": 0,
+      "support": 14,
+      "f1": 1.0
+    },
+    "Waivers": {
+      "tp": 17,
+      "fp": 5,
+      "fn": 5,
+      "support": 22,
+      "f1": 0.7727272727272727
+    },
+    "Warranties": {
+      "tp": 7,
+      "fp": 4,
+      "fn": 8,
+      "support": 15,
+      "f1": 0.5384615384615384
+    },
+    "Withholdings": {
+      "tp": 13,
+      "fp": 16,
+      "fn": 3,
+      "support": 16,
+      "f1": 0.5777777777777777
+    }
+  }
+}

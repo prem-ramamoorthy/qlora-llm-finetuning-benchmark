@@ -1,0 +1,26 @@
+{
+  "backend": "ollama",
+  "model": "ledgar-qwen3:8b (ledgar-qwen3-8b-Q4_K_M.gguf)",
+  "set": "val",
+  "mode": "fallback",
+  "purpose": "GGUF export check",
+  "run": "ollama-ledgar-qwen3-8b-val-first100",
+  "template_tokens_match": true,
+  "finished": "2026-12-16T04:05:18+00:00",
+  "hardware": {
+    "platform": "Linux-6.18.55+-x86_64-with-glibc2.39",
+    "cpu": "x86_64",
+    "cpus": 4,
+    "gpus": [
+      "Tesla T4",
+      "Tesla T4"
+    ]
+  },
+  "n": 100,
+  "correct": 84,
+  "invalid_without_constraint": 0,
+  "run_free": 100,
+  "constraint_used": 0,
+  "invalid_final": 0,
+  "wall_s_this_session": 23.2
+}

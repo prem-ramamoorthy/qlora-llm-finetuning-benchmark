@@ -1,0 +1,26 @@
+{
+  "backend": "hf",
+  "model": "Qwen/Qwen3-8B-Base + /kaggle/working/qlora-llm-finetuning-benchmark/outputs/lora/adapter",
+  "set": "test",
+  "mode": "fallback",
+  "batch_size": 8,
+  "run": "hf-qwen3-8b-base-lora-test",
+  "throughput_per_s": 1.33,
+  "finished": "2026-12-16T03:45:05+00:00",
+  "hardware": {
+    "platform": "Linux-6.18.55+-x86_64-with-glibc2.39",
+    "cpu": "x86_64",
+    "cpus": 4,
+    "gpus": [
+      "Tesla T4",
+      "Tesla T4"
+    ]
+  },
+  "n": 1500,
+  "correct": 1205,
+  "invalid_without_constraint": 3,
+  "run_free": 1500,
+  "constraint_used": 3,
+  "invalid_final": 0,
+  "wall_s_this_session": 1150.2
+}
