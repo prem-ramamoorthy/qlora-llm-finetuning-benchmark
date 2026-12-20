@@ -110,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
                 make_public(api, r)
     visibility = "public" if args.public else "private"
     print(f"\nPUBLISHED: https://huggingface.co/{repo} ({visibility})\n"
-          f"local: huggingface-cli download {repo} {gguf.name} Modelfile --local-dir ledgar && "
+          f"local: hf download {repo} {gguf.name} Modelfile --local-dir ledgar && "
           f"cd ledgar && ollama create {cfg['ollama']['model']} -f Modelfile")
     return 0
 

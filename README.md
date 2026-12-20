@@ -70,7 +70,7 @@ per-run predictions, per-class F1 and confusion matrices in
 The published GGUF runs in Ollama on a laptop CPU or GPU (5 GB):
 
 ```bash
-huggingface-cli download pkrprem6380/ledgar-qwen3-8b-gguf \
+hf download pkrprem6380/ledgar-qwen3-8b-gguf \
     ledgar-qwen3-8b-Q4_K_M.gguf Modelfile --local-dir ledgar
 cd ledgar && ollama create ledgar-qwen3:8b -f Modelfile
 
@@ -79,6 +79,7 @@ This Agreement shall be governed by the laws of the State of New York."
 # Governing Laws
 ```
 
+`hf` comes with `pip install -U huggingface_hub`. Older versions call it `huggingface-cli`.
 The Modelfile carries the training prompt (the instruction and all 100 labels), so a
 request only needs the clause. The quantized model gives the same answer as the fp16 model
 on 99 of 100 validation clauses. To use the adapter with transformers and PEFT instead, see

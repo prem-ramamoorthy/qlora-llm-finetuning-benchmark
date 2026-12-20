@@ -19,7 +19,7 @@ Adapter: [pkrprem6380/ledgar-qwen3-8b-lora](https://huggingface.co/pkrprem6380/l
 ## Use
 
 ```bash
-huggingface-cli download pkrprem6380/ledgar-qwen3-8b-gguf ledgar-qwen3-8b-Q4_K_M.gguf Modelfile --local-dir ledgar
+hf download pkrprem6380/ledgar-qwen3-8b-gguf ledgar-qwen3-8b-Q4_K_M.gguf Modelfile --local-dir ledgar
 cd ledgar && ollama create ledgar-qwen3:8b -f Modelfile
 ollama run ledgar-qwen3:8b "Clause:
 This Agreement shall be governed by the laws of the State of New York."

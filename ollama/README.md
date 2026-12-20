@@ -5,8 +5,8 @@ the Hub repo `<your HF user>/ledgar-qwen3-8b-gguf` (the published one is
 [pkrprem6380/ledgar-qwen3-8b-gguf](https://huggingface.co/pkrprem6380/ledgar-qwen3-8b-gguf)). Locally:
 
 ```bash
-huggingface-cli login                       # only needed for a private repo
-huggingface-cli download <your HF user>/ledgar-qwen3-8b-gguf \
+hf auth login                              # only needed for a private repo
+hf download <your HF user>/ledgar-qwen3-8b-gguf \
     ledgar-qwen3-8b-Q4_K_M.gguf Modelfile --local-dir ledgar
 cd ledgar && ollama create ledgar-qwen3:8b -f Modelfile
 ollama run ledgar-qwen3:8b "Clause:

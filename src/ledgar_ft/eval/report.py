@@ -96,7 +96,7 @@ def model_card(repo: str | None = None, gguf_file: str | None = None,
     lora, tr = t["lora"], t["training"]
     model = x["ollama"]["model"]
     gguf_file = gguf_file or f"{x['gguf_name']}-{x['quant']}.gguf"
-    pull = (f"huggingface-cli download {repo} {gguf_file} Modelfile --local-dir ledgar\n"
+    pull = (f"hf download {repo} {gguf_file} Modelfile --local-dir ledgar\n"
             f"cd ledgar && ollama create {model} -f Modelfile") if repo else \
         f"ollama create {model} -f Modelfile   # in the folder with {gguf_file}"
     runs = scored_runs()
