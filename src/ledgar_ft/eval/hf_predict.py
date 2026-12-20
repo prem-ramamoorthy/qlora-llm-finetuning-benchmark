@@ -84,9 +84,14 @@ def generate(model, tokenizer, records: list[dict], labels: list[str], batch_siz
                                  return_dict_in_generate=True, **kwargs)
         per_request = (time.time() - t) / len(idx)
         new = out.sequences[:, width:]
-        # raw logits, so a constrained answer keeps the model's own probability
-        logp = torch.stack([torch.log_softmax(step.float(), -1) for step in out.logits], 1)
-        chosen = logp.gather(-1, new.to(logp.device).unsqueeze(-1)).squeeze(-1).cpu()
+        # raw logits, so a constrained answer keeps the model's own probability. One step at
+        # a time: stacking every step's fp32 log-softmax (batch x steps x 152k vocab) costs
+        # hundreds of MB, and the untuned base model always runs to max_new_tokens.
+        chosen = torch.stack([
+            torch.log_softmax(step.float(), -1)
+            .gather(-1, new[:, k:k + 1].to(step.device)).squeeze(-1).cpu()
+            for k, step in enumerate(out.logits)], 1)
+        del out
         for row, i in enumerate(idx):
             ids, lps = [], []
             for tok, lp in zip(new[row].tolist(), chosen[row].tolist()):

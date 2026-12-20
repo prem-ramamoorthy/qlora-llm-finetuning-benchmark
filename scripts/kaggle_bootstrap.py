@@ -126,6 +126,8 @@ ALL_STAGES = ["data", "review", "freeze", "smoke", "ollama", "vllm", "openai", "
               "production"]
 GPU_STAGES = {"smoke", "ollama", "vllm", "encoder", "train", "sweep", "predict_base", "predict_ft",
               "export", "verify", "production"}
+# GPU stages that load a model with torch/vLLM: Ollama must not hold GPU memory then
+TORCH_GPU_STAGES = GPU_STAGES - {"ollama", "verify", "production"}
 # Everything the processed data depends on: a new commit touching any of these rebuilds it.
 DATA_SOURCES = ["data/raw", "data/review", "src/ledgar_ft/data", "src/ledgar_ft/prompts.py",
                 "src/ledgar_ft/train/tokenization.py", "configs/data.yaml"]
@@ -239,6 +241,50 @@ def start_ollama() -> None:
             time.sleep(1)
         else:
             raise RuntimeError("ollama serve did not start; see /tmp/ollama.log")
+
+
+def unload_ollama() -> None:
+    """Unload every model Ollama holds on the GPUs. The server keeps a model loaded for
+    OLLAMA_KEEP_ALIVE (30 min) after its last request, so an `ollama` or `verify` run
+    earlier in this session would leave ~5.5 GB on GPU 0 and the next transformers stage
+    (which plans for 13 GiB per GPU) runs out of memory."""
+    import urllib.request
+    if not ollama_up():
+        return
+    def call(path: str, body: dict | None = None) -> dict:
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(OLLAMA_URL + path, data=data,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read() or b"{}")
+    try:
+        loaded = [m["name"] for m in call("/api/ps").get("models", [])]
+        for name in loaded:
+            call("/api/generate", {"model": name, "keep_alive": 0})
+        for _ in range(30):
+            if not call("/api/ps").get("models"):
+                break
+            time.sleep(1)
+        if loaded:
+            print(f"unloaded from Ollama to free the GPUs: {', '.join(loaded)}", flush=True)
+    except OSError as e:
+        print(f"WARNING: could not unload Ollama models ({e}); stopping the server", flush=True)
+        subprocess.run(["pkill", "-f", "ollama"], check=False)
+        time.sleep(3)
+
+
+def free_gpus() -> None:
+    """Before a stage that loads a model with torch: unload Ollama, then show any process
+    still holding GPU memory (another notebook cell, a stage killed halfway)."""
+    unload_ollama()
+    out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory",
+                          "--format=csv,noheader,nounits"], capture_output=True, text=True)
+    busy = [line.split(", ") for line in out.stdout.strip().splitlines() if line.strip()]
+    busy = [(pid, name, int(mb)) for pid, name, mb in busy if mb.strip().isdigit() and int(mb) > 500]
+    for pid, name, mb in busy:
+        print(f"WARNING: process {pid} ({name}) holds {mb / 1024:.1f} GiB of GPU memory; the "
+              "next stage may run out of memory. Restart the session (Run -> Restart & clear "
+              "outputs) or stop that process.", flush=True)
 
 
 def setup_ollama() -> None:
@@ -362,6 +408,7 @@ def production(env: dict) -> None:
     run_data_stage(env)
 
     log("production: train (resumes from the Hub checkpoint; skipped when already done)")
+    free_gpus()                   # a rerun in the same session: `verify` left Ollama loaded
     run(stage_commands("train")[0], cwd=WORKDIR, env=env)
     if not training_finished(env):
         log("PRODUCTION PAUSED: training stopped at this session's time budget; the checkpoint "
@@ -436,6 +483,8 @@ def main() -> None:
             else:
                 log(f"stage {stage}" + (f" on {EVAL_SET}" if stage in (
                     "ollama", "vllm", "openai", "encoder", "predict_base", "predict_ft") else ""))
+                if stage in TORCH_GPU_STAGES:
+                    free_gpus()
                 if stage in SETUP:
                     SETUP[stage]()
                 for cmd in stage_commands(stage):
